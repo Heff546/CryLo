@@ -27,26 +27,35 @@ const files=[
 ];
 const { listPackage } = await import(pathToFileURL(path.join(asarModuleRoot,'lib','asar.js')).href);
 const allEntries = listPackage(archive);
-const listed = allEntries.filter(p => p.toLowerCase().includes('abis'));
-console.log('PACKAGED_ABI_FILES:',JSON.stringify(listed));
-console.log('ASAR_FILE_COUNT:',allEntries.length);
-console.log('ASAR_SRC_SAMPLES:',JSON.stringify(allEntries.filter(p => p.toLowerCase().includes('src')).slice(0,40)));
-console.log('ASAR_JSON_SAMPLES:',JSON.stringify(allEntries.filter(p => p.toLowerCase().endsWith('.json')).slice(0,35)));
-const legacyPath = 'src/abis/BridgeManager.json';
-const legacyRequired = platform !== 'win';
-if(platform === 'win' && !listed.some(p=>(p.startsWith('/') ? p.slice(1) : p)===legacyPath)){
-  const mainJs=fs.readFileSync(path.join(sourceRoot,'electron','main.js'),'utf8');
-  assert.ok(!mainJs.includes("require('./src/abis/BridgeManager.json')"),'Legacy ABI required at runtime but missing');
-  console.log('WINDOWS_UNUSED_LEGACY_ABI: EXCLUDED_FROM_ASAR');
+function normalizedEntry(value) {
+  let s=value.split(path.win32.sep).join('/');
+  while(s.startsWith('/'))s=s.slice(1);
+  return s;
+}
+const packagedEntries=new Set(allEntries.map(normalizedEntry));
+console.log('ASAR_PACKAGED_ABI_FILES:',JSON.stringify(
+  [...packagedEntries].filter(x=>x.startsWith('src/abis/')).sort()
+));
+function readAsarFile(name){
+  assert.ok(packagedEntries.has(name),'Missing packaged source asset: '+name);
+  const nativeWinName=name.split('/').join(path.win32.sep);
+  const choices=platform==='win'
+    ? [name,nativeWinName,path.win32.sep+nativeWinName]
+    : [name];
+  let failure=null;
+  for(const candidate of [...new Set(choices)]){
+    try{return Buffer.from(extractFile(archive,candidate));}
+    catch(error){failure=error;}
+  }
+  throw new Error('Unable to extract packaged asset: '+name+'; '+String(failure));
 }
 for(const name of files){
-  if(platform==='win' && name===legacyPath && !listed.some(p=>(p.startsWith('/') ? p.slice(1) : p)===legacyPath))continue;
-  assert.deepEqual(Buffer.from(extractFile(archive,name)),
+  assert.deepEqual(readAsarFile(name),
     fs.readFileSync(path.join(sourceRoot,'electron',name)),
     'Packaged Electron source mismatch: '+name);
   console.log('ASAR_SOURCE_PARITY: PASS '+name);
 }
-const profile=JSON.parse(extractFile(archive,'security/nexus-network-profile.json').toString());
+const profile=JSON.parse(readAsarFile('security/nexus-network-profile.json').toString());
 assert.equal(profile.chainId,5546);
 assert.equal(profile.bridgePrivacyVersion,'private-v3-canonical');
 assert.equal(profile.genesisHash,'0x16c03e3e40a1c648e85df92d3ddc8ffae9b584d69d204a37933a46fc68f3f175');
