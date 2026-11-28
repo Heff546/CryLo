@@ -1,8 +1,12 @@
 {
   "network": "testnet",
   "l1Network": "testnet",
-  "bridgePrivacyVersion": "private-v3",
+  "bridgePrivacyVersion": "private-v3-canonical",
   "chainId": 5546,
   "genesisHash": "0x16c03e3e40a1c648e85df92d3ddc8ffae9b584d69d204a37933a46fc68f3f175",
-  "bridgeApiUrl": ""
+  "bridgeApiUrl": "",
+  "wCryLoAddress": "0x53E57880dD0865b484AfD0f467BBe8844c9d9727",
+  "bridgeManagerAddress": "0x625b2DC4F7f43Be42715DcDCf43dd595f9F932c7",
+  "bridgeLedgerAddress": "0x14E998e0542efb8325262FD468Ec18Bc8Cfd4C17",
+  "bridgeReserveVaultAddress": "0xAEc3b9ad4b506c0694b4CbA6eE74a7c5107ba6bF"
 }
