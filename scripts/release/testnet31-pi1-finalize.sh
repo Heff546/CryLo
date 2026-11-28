@@ -22,6 +22,11 @@ printf '===== PREPUBLICATION SAFETY =====\n'
 command -v gh >/dev/null
 command -v node >/dev/null
 command -v git >/dev/null
+AVAILABLE_KIB="$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')"
+if [ -z "$AVAILABLE_KIB" ] || [ "$AVAILABLE_KIB" -lt 2600000 ]; then
+  echo 'STOP: Free at least 2.6 GB on Pi1 before downloading and duplicating release candidates'
+  exit 1
+fi
 [ ! -e "$INPUT" ] && [ ! -e "$SIGN" ]
 if git -C "$CRYLO" show-ref --verify --quiet "refs/heads/$BRANCH"; then
   echo 'STOP: signing branch already exists'; exit 1
