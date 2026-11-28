@@ -1,0 +1,123 @@
+name: CryLo Testnet.31 Linux x64 targeted unsigned packaging with verified AppImage convention
+
+on:
+  push:
+    branches:
+      - ci/testnet31-five-platform-packaging-20261128
+    paths:
+      - .github/workflows/testnet31-linux-x64-unsigned.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  FROZEN_SOURCE: 866fa9599458baa6d0cdcc1cc27755a9c13f9bdd
+  ORIGINAL_NATIVE: e2b37014d7b31d100003b28e2e2b9df76cbe1ffe
+  CRYLO_NETWORK: testnet
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  linux-x64:
+    name: Linux x64 — preserved HF21 native plus Electron V31
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out CI-only packaging controls
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          path: ci-tools
+          persist-credentials: false
+      - name: Check out the EXACT frozen Electron source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          path: source
+          ref: 866fa9599458baa6d0cdcc1cc27755a9c13f9bdd
+          persist-credentials: false
+      - name: Pin Node 24.21.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.21.0
+      - name: Verify reviewed source and toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C source rev-parse HEAD)" = "$FROZEN_SOURCE"
+          test "$(node --version)" = "v24.21.0"
+          node --check ci-tools/scripts/release/testnet31-stage-from-signed-archive.mjs
+          node --check ci-tools/scripts/release/testnet31-verify-electron-package.mjs
+          npm install --global --no-audit --no-fund --ignore-scripts npm@12.1.0
+          test "$(npm --version)" = "12.1.0"
+      - name: Authenticate signed Testnet.28 Linux x64 release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/testnet31-input"
+          gh release download v1.1.1-testnet.28 --repo Heff546/CryLo --dir "$RUNNER_TEMP/testnet31-input" \
+            --pattern 'CryLo-Release-1.1.1-linux-x64.tar' \
+            --pattern 'crylo-release-manifest.json*'
+          node source/scripts/release/verify-release-manifest.js --network testnet --minimum-sequence 28 \
+            --platform linux --architecture x64 \
+            --manifest "$RUNNER_TEMP/testnet31-input/crylo-release-manifest.json" \
+            --signature "$RUNNER_TEMP/testnet31-input/crylo-release-manifest.json.sig"
+          node -e "const m=require(process.argv[1]);if(m.gitCommit!==process.env.ORIGINAL_NATIVE||m.releaseSequence!==28)process.exit(1)" \
+            "$RUNNER_TEMP/testnet31-input/crylo-release-manifest.json"
+      - name: Stage original signed native executables (no recompilation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node ci-tools/scripts/release/testnet31-stage-from-signed-archive.mjs \
+            "$RUNNER_TEMP/testnet31-input/CryLo-Release-1.1.1-linux-x64.tar" \
+            linux x64 "$RUNNER_TEMP/testnet31-native"
+          export CRYLO_RELEASE_BIN="$RUNNER_TEMP/testnet31-native/bin"
+          for name in CryLo-daemon CryLo-wallet CryLo-wallet-rpc; do
+            "$CRYLO_RELEASE_BIN/$name" --version | grep "Testnet"
+          done
+      - name: Build updated Electron Linux x64 wallet
+        shell: bash
+        env:
+          CRYLO_RELEASE_BIN: ${{ runner.temp }}/testnet31-native/bin
+        run: |
+          set -euo pipefail
+          npm run --prefix source/electron build-linux-x64
+      - name: Verify packaged canonical contract ABI, Electron source and native bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/testnet31-asar"
+          npm install --prefix "$RUNNER_TEMP/testnet31-asar" \
+            --no-save --no-package-lock --no-audit --no-fund --ignore-scripts @electron/asar@4.3.1
+          node ci-tools/scripts/release/testnet31-verify-electron-package.mjs \
+            "$GITHUB_WORKSPACE/source" linux x64 \
+            "$RUNNER_TEMP/testnet31-asar/node_modules/@electron/asar"
+          for name in CryLo-daemon CryLo-wallet-rpc; do
+            cmp "$RUNNER_TEMP/testnet31-native/bin/$name" \
+              "source/electron/dist/linux-unpacked/resources/bin/linux/$name"
+          done
+      - name: Create unsigned Linux x64 release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p candidate "$RUNNER_TEMP/testnet31-bundle"
+          cp "$RUNNER_TEMP/testnet31-native/bin"/CryLo-{daemon,wallet,wallet-rpc} \
+            "$RUNNER_TEMP/testnet31-bundle/"
+          mapfile -t app < <(find source/electron/dist -maxdepth 1 -type f -name 'CryLo Wallet-1.1.1.AppImage')
+          test "${#app[@]}" -eq 1
+          cp "${app[0]}" "$RUNNER_TEMP/testnet31-bundle/CryLo-Wallet-1.1.1-x64.AppImage"
+          (cd "$RUNNER_TEMP/testnet31-bundle" && \
+            tar -cf "$GITHUB_WORKSPACE/candidate/CryLo-Release-1.1.1-linux-x64.tar" .)
+          cp "$RUNNER_TEMP/testnet31-native/NATIVE-PROVENANCE.json" candidate/
+          (cd candidate && sha256sum CryLo-Release-1.1.1-linux-x64.tar > SHA256SUMS-CI-ONLY.txt)
+          echo 'LINUX_X64_TESTNET31_UNSIGNED: PASS'
+      - name: Retain unsigned Linux x64 candidate for Pi1 signing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crylo-testnet31-linux-x64-UNSIGNED
+          path: candidate/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
