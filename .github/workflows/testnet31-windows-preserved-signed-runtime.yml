@@ -1,0 +1,138 @@
+name: CryLo Testnet.31 Windows x64 signed-original-runtime staging and Electron-only packaging
+# Repair: on-volume staging for Windows C: -> D: runner separation.
+
+on:
+  push:
+    branches:
+      - ci/testnet31-five-platform-packaging-20261128
+    paths:
+      - .github/workflows/testnet31-windows-preserved-signed-runtime.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  FROZEN_SOURCE: 866fa9599458baa6d0cdcc1cc27755a9c13f9bdd
+  ORIGINAL_NATIVE: e2b37014d7b31d100003b28e2e2b9df76cbe1ffe
+  CRYLO_NETWORK: testnet
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  windows-x64:
+    name: Windows x64 — original 55 DLL closure and Electron V31
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - name: Check out CI-only packaging controls
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          path: ci-tools
+          persist-credentials: false
+      - name: Check out EXACT frozen Electron source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          path: source
+          ref: 866fa9599458baa6d0cdcc1cc27755a9c13f9bdd
+          persist-credentials: false
+      - name: Pin Node 24.21.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.21.0
+      - name: Verify frozen source and pinned npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C source rev-parse HEAD)" = "$FROZEN_SOURCE"
+          node --check ci-tools/scripts/release/testnet31-stage-from-signed-archive.mjs
+          node --check ci-tools/scripts/release/testnet31-verify-electron-package.mjs
+          npm install --global --no-audit --no-fund --ignore-scripts npm@12.1.0
+          test "$(npm --version)" = "12.1.0"
+      - name: Authenticate signed Testnet.28 Windows release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/testnet31-input"
+          gh release download v1.1.1-testnet.28 --repo Heff546/CryLo --dir "$RUNNER_TEMP/testnet31-input" \
+            --pattern 'CryLo-Release-1.1.1-win-x64.zip' \
+            --pattern 'crylo-release-manifest.json*'
+          node source/scripts/release/verify-release-manifest.js --network testnet --minimum-sequence 28 \
+            --platform win --architecture x64 \
+            --manifest "$RUNNER_TEMP/testnet31-input/crylo-release-manifest.json" \
+            --signature "$RUNNER_TEMP/testnet31-input/crylo-release-manifest.json.sig"
+          node -e "const m=require(process.argv[1]);if(m.gitCommit!==process.env.ORIGINAL_NATIVE||m.releaseSequence!==28)process.exit(1)" \
+            "$RUNNER_TEMP/testnet31-input/crylo-release-manifest.json"
+      - name: Restore authenticated original native Windows runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          node ci-tools/scripts/release/testnet31-stage-from-signed-archive.mjs \
+            "$RUNNER_TEMP/testnet31-input/CryLo-Release-1.1.1-win-x64.zip" \
+            win x64 "$RUNNER_TEMP/testnet31-native"
+          test -s "$RUNNER_TEMP/testnet31-native/bin/WINDOWS-BUILD-RUNTIME-MANIFEST.json"
+      - name: Authenticate exact original runtime; replace BUILD-ONLY sync with signed-copy gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC=source/electron/scripts/sync-native-binaries.js
+          test "$(git -C source rev-parse HEAD)" = "$FROZEN_SOURCE"
+          test -s "$RUNNER_TEMP/testnet31-native/bin/WINDOWS-BUILD-RUNTIME-MANIFEST.json"
+          node --check ci-tools/scripts/release/testnet31-preserve-signed-windows-sync.cjs
+          # Only this build-time helper is replaced in the isolated runner.
+          # It is NOT shipped (Electron package.json includes main, preload,
+          # security, src and assets, but not scripts). The original independent
+          # verify-native-binaries.js and beforePack/afterPack hooks remain.
+          cp ci-tools/scripts/release/testnet31-preserve-signed-windows-sync.cjs "$SRC"
+          node --check "$SRC"
+          test "$(git -C source diff --name-only)" = 'electron/scripts/sync-native-binaries.js'
+          export CRYLO_RELEASE_BIN="$(cygpath -w "$RUNNER_TEMP/testnet31-native/bin")"
+          node "$SRC" win x64
+          node source/electron/scripts/verify-native-binaries.js win x64
+          echo 'CI_ONLY_BUILDER_SYNC_OVERRIDE: EXPLICIT, NONSHIPPED'
+          echo 'ORIGINAL_VERIFY_NATIVE_BINARIES: PASS'
+      - name: Build Windows x64 Electron with preserved native executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CRYLO_RELEASE_BIN="$(cygpath -w "$RUNNER_TEMP/testnet31-native/bin")"
+          export CRYLO_NETWORK=testnet
+          npm run --prefix source/electron build-win-x64
+          test -s 'source/electron/dist/CryLo Wallet Setup 1.1.1.exe'
+      - name: Verify packaged Electron source and Windows executable/DLL parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/testnet31-asar"
+          npm install --prefix "$RUNNER_TEMP/testnet31-asar" \
+            --no-save --no-package-lock --no-audit --no-fund --ignore-scripts @electron/asar@4.3.1
+          node ci-tools/scripts/release/testnet31-verify-electron-package.mjs \
+            "$GITHUB_WORKSPACE/source" win x64 \
+            "$RUNNER_TEMP/testnet31-asar/node_modules/@electron/asar"
+          node -e "const fs=require('fs'),path=require('path'),crypto=require('crypto');const a=process.argv[1],b=process.argv[2];for(const n of fs.readdirSync(a)){if(!/\.dll$|^CryLo-(daemon|wallet-rpc)\.exe$/i.test(n))continue;const hash=f=>crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');if(hash(path.join(a,n))!==hash(path.join(b,n)))throw Error(n+' runtime mismatch')}" \
+            "$RUNNER_TEMP/testnet31-native/bin" "$GITHUB_WORKSPACE/source/build/electron-runtime/win"
+      - name: Create Windows x64 release bundle without reusing old installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p candidate "$RUNNER_TEMP/testnet31-win-bundle"
+          cp -R 'source/build/electron-runtime/win/.' "$RUNNER_TEMP/testnet31-win-bundle/"
+          cp "$RUNNER_TEMP/testnet31-native/bin/CryLo-wallet.exe" "$RUNNER_TEMP/testnet31-win-bundle/"
+          cp 'source/electron/dist/CryLo Wallet Setup 1.1.1.exe' \
+            "$RUNNER_TEMP/testnet31-win-bundle/CryLo-Wallet-Setup-1.1.1-x64.exe"
+          pwsh -NoProfile -Command \
+            'Compress-Archive -Path (Join-Path $env:RUNNER_TEMP "testnet31-win-bundle/*") -DestinationPath (Join-Path $env:GITHUB_WORKSPACE "candidate/CryLo-Release-1.1.1-win-x64.zip") -CompressionLevel Optimal'
+          cp "$RUNNER_TEMP/testnet31-native/NATIVE-PROVENANCE.json" candidate/
+          (cd candidate && sha256sum CryLo-Release-1.1.1-win-x64.zip > SHA256SUMS-CI-ONLY.txt)
+          echo 'WINDOWS_X64_TESTNET31_UNSIGNED: PASS'
+      - name: Retain unsigned Windows x64 candidate for Pi1 signing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crylo-testnet31-windows-x64-UNSIGNED
+          path: candidate/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
