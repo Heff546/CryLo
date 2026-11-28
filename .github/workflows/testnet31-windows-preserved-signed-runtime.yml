@@ -2,6 +2,7 @@ name: CryLo Testnet.31 Windows x64 signed-original-runtime staging and Electron-
 # Verify actual ASAR ABI inventory and preserve required canonical ABI.
 # CI verifier syntax repaired; frozen wallet source and runtime unchanged.
 # Diagnostic: trace ABI paths in Windows ASAR before publication.
+# Now verify all eight assets with OS-correct ASAR path normalization.
 # Repair: on-volume staging for Windows C: -> D: runner separation.
 
 on:
