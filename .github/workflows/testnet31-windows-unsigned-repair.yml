@@ -73,6 +73,15 @@ jobs:
             "$RUNNER_TEMP/testnet31-input/CryLo-Release-1.1.1-win-x64.zip" \
             win x64 "$RUNNER_TEMP/testnet31-native"
           test -s "$RUNNER_TEMP/testnet31-native/bin/WINDOWS-BUILD-RUNTIME-MANIFEST.json"
+      - name: Install Windows runner-only PE inspection utility
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f /c/msys64/usr/bin/bash.exe
+          C:/msys64/usr/bin/bash.exe -lc 'pacman -Sy --noconfirm --needed mingw-w64-x86_64-binutils'
+          test -f /c/msys64/mingw64/bin/objdump.exe
+          /c/msys64/mingw64/bin/objdump.exe --version | head -n 1
+          echo 'RUNNER_ONLY_WINDOWS_OBJDUMP: VERIFIED'
       - name: Build Windows x64 Electron with preserved native executables
         shell: bash
         run: |
