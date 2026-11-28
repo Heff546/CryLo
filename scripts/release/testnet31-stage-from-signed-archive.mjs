@@ -14,8 +14,8 @@ assert.ok((platform === 'linux' && ['arm64','x64'].includes(arch)) ||
 assert.ok(fs.statSync(archive).isFile());
 assert.ok(!fs.existsSync(output), 'Native staging directory must be new');
 const sha = data => crypto.createHash('sha256').update(data).digest('hex');
-const tar = (args, maxBuffer = 64 * 1024 * 1024) => {
-  const result = spawnSync('tar', args, {encoding: null, maxBuffer, timeout: 180000});
+const tarCommand = process.platform === 'win32'\n  ? path.join(process.env.SystemRoot || 'C:\\\\Windows', 'System32','tar.exe')\n  : 'tar';\nconst tar = (args, maxBuffer = 64 * 1024 * 1024) => {
+  const result = spawnSync(tarCommand, args, {encoding: null, maxBuffer, timeout: 180000});
   if(result.error || result.status !== 0)
     throw new Error('Authenticated archive extraction failed: ' +
                     String(result.stderr || result.error || result.status).slice(0,500));
