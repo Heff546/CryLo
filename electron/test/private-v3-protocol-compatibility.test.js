@@ -7,7 +7,7 @@ const path=require('node:path');
 const root=path.resolve(__dirname,'..');
 const main=fs.readFileSync(path.join(root,'main.js'),'utf8');
 const renderer=fs.readFileSync(path.join(root,'src/app.js'),'utf8');
-const abi=JSON.parse(fs.readFileSync(path.join(root,'src/abis/BridgeManager.json'),'utf8')).abi;
+const abi=JSON.parse(fs.readFileSync(path.join(root,'src/abis/BridgeManagerCanonical5546.json'),'utf8')).abi;
 const profile=JSON.parse(fs.readFileSync(path.join(root,'security/nexus-network-profile.json'),'utf8'));
 
 function method(name){return abi.find(x=>x.type==='function'&&x.name===name)}
@@ -15,7 +15,7 @@ function event(name){return abi.find(x=>x.type==='event'&&x.name===name)}
 
 test('Private V3 reverse bridge never burns to plaintext L1 destination',()=>{
  assert.deepEqual(method('burnForCryLo').inputs.map(x=>x.type),
-   ['bytes32','bytes32','uint256']);
+   ['bytes32','string','uint256']);
  assert.match(main,/privateReleaseCommitment\(fields\)/);
  assert.match(main,/wallet\.signMessage\(ethers\.getBytes\(commitment\)\)/);
  const start=main.indexOf("secureIpcHandle('nexus-burn-for-crylo'");
@@ -56,9 +56,9 @@ test('node and normal-user rewards use the deployed RewardVault',()=>{
 
 test('Private V3 history matches privacy-safe bridge, gas and node events',()=>{
  assert.deepEqual(event('BurnedForCryLo').inputs.map(x=>x.type),
-  ['bytes32','address','bytes32','uint256']);
+  ['bytes32','address','string','uint256']);
  assert.deepEqual(event('CryLoReleaseCompleted').inputs.map(x=>x.type),
-  ['bytes32','address','uint256','bytes32']);
+  ['bytes32','address','string','uint256','string']);
  for(const e of ['GasClaimed','GasPurchased','RewardClaimed','NodeRegistered',
     'NodeUnregistered','NodeActivationRenewed','CryLoReleaseCompleted']) {
    assert.ok(main.includes("'"+e+"'"),'history must query '+e);
@@ -70,14 +70,19 @@ test('Private V3 history matches privacy-safe bridge, gas and node events',()=>{
 test('Electron Private V3 pins the original Nexus 5546 genesis and keeps the bridge disabled pending migration',()=>{
  assert.equal(profile.network,'testnet');
  assert.equal(profile.l1Network,'testnet');
- assert.equal(profile.bridgePrivacyVersion,'private-v3');
+ assert.equal(profile.bridgePrivacyVersion,'private-v3-canonical');
+ assert.equal(profile.wCryLoAddress,'0x53E57880dD0865b484AfD0f467BBe8844c9d9727');
+ assert.equal(profile.bridgeManagerAddress,'0x625b2DC4F7f43Be42715DcDCf43dd595f9F932c7');
+ assert.match(main,/canonicalToken\.bridgeManagerLocked\(\)/);
+ assert.match(main,/canonicalReserve\.totalReserved\(\)/);
+ assert.match(main,/BridgeManagerCanonical5546\.json/);
  assert.equal(profile.chainId,5546);
  assert.equal(profile.genesisHash,'0x16c03e3e40a1c648e85df92d3ddc8ffae9b584d69d204a37933a46fc68f3f175');
  assert.equal(profile.bridgeApiUrl,'');
  assert.match(main,/assertPinnedTestnetNexusProfile\(\)/);
  assert.match(main,/NEXUS_PROFILE\.chainId !== 5546/);
  assert.match(main,/genesis\.hash\.toLowerCase\(\)/);
- assert.match(main,/data\.bridgePrivacyVersion !== 'private-v3'/);
+ assert.match(main,/data\.bridgePrivacyVersion !== 'private-v3-canonical'/);
  assert.match(main,/data\.cryloL1Network !== NEXUS_PROFILE\.l1Network/);
  assert.doesNotMatch(main,/http:\/\/34\.19\.201\.107\/crylonexus-api/);
 });
