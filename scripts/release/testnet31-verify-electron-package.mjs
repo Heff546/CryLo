@@ -1,0 +1,42 @@
+// Source-content verification of TESTNET.31 unsigned packaging.
+// This helper runs outside the frozen 866fa95 release source checkout.
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+const [sourceRoot, platform, arch, asarModuleRoot] = process.argv.slice(2);
+assert.ok(sourceRoot && platform && arch && asarModuleRoot);
+const appBase = path.join(sourceRoot,'electron','dist');
+let archive;
+if(platform === 'linux')archive=path.join(appBase,'linux-'+arch+'-unpacked','resources','app.asar');
+else if(platform === 'win')archive=path.join(appBase,'win-unpacked','resources','app.asar');
+else if(platform === 'mac')archive=path.join(appBase,arch === 'arm64' ? 'mac-arm64' : 'mac',
+  'CryLo Wallet.app','Contents','Resources','app.asar');
+else throw Error('Unknown platform');
+assert.ok(fs.statSync(archive).isFile(),'Missing packaged app.asar');
+const pkg = JSON.parse(fs.readFileSync(path.join(asarModuleRoot,'package.json'),'utf8'));
+assert.equal(pkg.version,'4.3.1');
+const { extractFile } = await import(pathToFileURL(path.join(asarModuleRoot,'lib','asar.js')).href);
+assert.equal(typeof extractFile,'function');
+const files=[
+  'main.js','preload.js','src/app.js',
+  'security/nexus-network-profile.json','security/private-bridge.js',
+  'security/bridge-status-capabilities.js','src/abis/BridgeManager.json',
+  'src/abis/BridgeManagerCanonical5546.json'
+];
+for(const name of files){
+  assert.deepEqual(Buffer.from(extractFile(archive,name)),
+    fs.readFileSync(path.join(sourceRoot,'electron',name)),
+    'Packaged Electron source mismatch: '+name);
+  console.log('ASAR_SOURCE_PARITY: PASS '+name);
+}
+const profile=JSON.parse(extractFile(archive,'security/nexus-network-profile.json').toString());
+assert.equal(profile.chainId,5546);
+assert.equal(profile.bridgePrivacyVersion,'private-v3-canonical');
+assert.equal(profile.genesisHash,'0x16c03e3e40a1c648e85df92d3ddc8ffae9b584d69d204a37933a46fc68f3f175');
+assert.equal(profile.wCryLoAddress.toLowerCase(),'0x53e57880dd0865b484afd0f467bbe8844c9d9727');
+assert.equal(profile.bridgeManagerAddress.toLowerCase(),'0x625b2dc4f7f43be42715dcdcfc43dd595f9f932c7');
+assert.equal(profile.bridgeApiUrl,'');
+console.log('CANONICAL_5546_INTEGRATION: PASS');
+console.log('PACKAGED_ELECTRON_SOURCE_IDENTITY: PASS');
