@@ -30,13 +30,13 @@ const listed = listPackage(archive).filter(p=>p.includes('/abis/'));
 console.log('PACKAGED_ABI_FILES:',JSON.stringify(listed));
 const legacyPath = 'src/abis/BridgeManager.json';
 const legacyRequired = platform !== 'win';
-if(platform === 'win' && !listed.some(p=>p.replace(/^\\//,'')===legacyPath)){
+if(platform === 'win' && !listed.some(p=>(p.startsWith('/') ? p.slice(1) : p)===legacyPath)){
   const mainJs=fs.readFileSync(path.join(sourceRoot,'electron','main.js'),'utf8');
   assert.ok(!mainJs.includes("require('./src/abis/BridgeManager.json')"),'Legacy ABI required at runtime but missing');
   console.log('WINDOWS_UNUSED_LEGACY_ABI: EXCLUDED_FROM_ASAR');
 }
 for(const name of files){
-  if(platform==='win' && name===legacyPath && !listed.some(p=>p.replace(/^\\//,'')===legacyPath))continue;
+  if(platform==='win' && name===legacyPath && !listed.some(p=>(p.startsWith('/') ? p.slice(1) : p)===legacyPath))continue;
   assert.deepEqual(Buffer.from(extractFile(archive,name)),
     fs.readFileSync(path.join(sourceRoot,'electron',name)),
     'Packaged Electron source mismatch: '+name);
