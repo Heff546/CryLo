@@ -4,6 +4,7 @@ name: CryLo Testnet.31 four-platform unsigned packaging from frozen ARM64 refere
 # This workflow packages the other four targets from EXACTLY the SAME
 # immutable Electron source revision, preserving published HF21 native binaries.
 # No mainnet changes, release signatures, tags, publication or deployment.
+# CI-only verifier corrections reviewed: sorted Windows roots and exact 5546 manager.
 on:
   push:
     branches:
