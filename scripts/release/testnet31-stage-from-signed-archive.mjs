@@ -66,7 +66,12 @@ if(platform === 'win'){
 }else{
   definitions = ['CryLo-daemon','CryLo-wallet','CryLo-wallet-rpc'].map(file=>({file}));
 }
-const temp = fs.mkdtempSync(path.join(os.tmpdir(),'crylo-testnet31-native-'));
+// Create the temporary directory on the DESTINATION volume. Windows
+// runner stores os.tmpdir() on C: while runner.temp is on D:; rename
+// across volumes would fail even for already verified source binaries.
+const parent = path.dirname(path.resolve(output));
+fs.mkdirSync(parent,{recursive:true});
+const temp = fs.mkdtempSync(path.join(parent,'.crylo-testnet31-native-'));
 const staged = path.join(temp,'bin');
 fs.mkdirSync(staged);
 const hashes={};
