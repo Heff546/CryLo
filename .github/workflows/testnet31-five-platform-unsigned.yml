@@ -100,7 +100,7 @@ jobs:
             "$RUNNER_TEMP/testnet31-asar/node_modules/@electron/asar"
           for name in CryLo-daemon CryLo-wallet-rpc; do
             cmp "$RUNNER_TEMP/testnet31-native/bin/$name" \
-              "source/electron/dist/linux-x64-unpacked/resources/bin/linux/$name"
+              "source/electron/dist/linux-unpacked/resources/bin/linux/$name"
           done
       - name: Create unsigned Linux x64 release archive
         shell: bash
