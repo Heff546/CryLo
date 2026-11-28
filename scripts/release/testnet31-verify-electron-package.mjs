@@ -9,7 +9,7 @@ const [sourceRoot, platform, arch, asarModuleRoot] = process.argv.slice(2);
 assert.ok(sourceRoot && platform && arch && asarModuleRoot);
 const appBase = path.join(sourceRoot,'electron','dist');
 let archive;
-if(platform === 'linux')archive=path.join(appBase,'linux-'+arch+'-unpacked','resources','app.asar');
+if(platform === 'linux')archive=path.join(appBase,arch === 'x64' ? 'linux-unpacked' : 'linux-arm64-unpacked','resources','app.asar');
 else if(platform === 'win')archive=path.join(appBase,'win-unpacked','resources','app.asar');
 else if(platform === 'mac')archive=path.join(appBase,arch === 'arm64' ? 'mac-arm64' : 'mac',
   'CryLo Wallet.app','Contents','Resources','app.asar');
