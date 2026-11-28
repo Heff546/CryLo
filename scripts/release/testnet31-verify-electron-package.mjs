@@ -26,8 +26,12 @@ const files=[
   'src/abis/BridgeManagerCanonical5546.json'
 ];
 const { listPackage } = await import(pathToFileURL(path.join(asarModuleRoot,'lib','asar.js')).href);
-const listed = listPackage(archive).filter(p=>p.includes('/abis/'));
+const allEntries = listPackage(archive);
+const listed = allEntries.filter(p => p.toLowerCase().includes('abis'));
 console.log('PACKAGED_ABI_FILES:',JSON.stringify(listed));
+console.log('ASAR_FILE_COUNT:',allEntries.length);
+console.log('ASAR_SRC_SAMPLES:',JSON.stringify(allEntries.filter(p => p.toLowerCase().includes('src')).slice(0,40)));
+console.log('ASAR_JSON_SAMPLES:',JSON.stringify(allEntries.filter(p => p.toLowerCase().endsWith('.json')).slice(0,35)));
 const legacyPath = 'src/abis/BridgeManager.json';
 const legacyRequired = platform !== 'win';
 if(platform === 'win' && !listed.some(p=>(p.startsWith('/') ? p.slice(1) : p)===legacyPath)){
