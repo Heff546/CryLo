@@ -60,7 +60,7 @@ if(platform === 'win'){
   assert.equal(originalManifest.architecture,'x64');
   assert.equal(originalManifest.gitCommit,LEGACY_SOURCE);
   assert.deepEqual(originalManifest.roots.map(x=>x.file).sort(),
-    ['CryLo-daemon.exe','CryLo-wallet.exe','CryLo-wallet-rpc.exe']);
+    ['CryLo-daemon.exe','CryLo-wallet.exe','CryLo-wallet-rpc.exe'].sort());
   assert.ok(originalManifest.runtime.length >= 40,'Missing native runtime DLL closure');
   definitions = [...originalManifest.roots, ...originalManifest.runtime];
 }else{
