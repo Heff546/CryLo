@@ -69,7 +69,7 @@ function bridgeApiEndpoint() { return requireBridgeApiUrl(BRIDGE_API_URL); }
 function assertPinnedTestnetNexusProfile() {
   if (NEXUS_PROFILE.network !== 'testnet' ||
       NEXUS_PROFILE.l1Network !== 'testnet' ||
-      NEXUS_PROFILE.bridgePrivacyVersion !== 'private-v3' ||
+      NEXUS_PROFILE.bridgePrivacyVersion !== 'private-v3-canonical' ||
       !Number.isSafeInteger(NEXUS_PROFILE.chainId) ||
       NEXUS_PROFILE.chainId !== 5546 ||
       !ethers.isHexString(NEXUS_PROFILE.genesisHash, 32)) {
@@ -151,7 +151,7 @@ async function getNexusRuntimeConfig(forceRefresh = false) {
   requireBridgeApiUrl(rpc);
 
   if (!Number.isSafeInteger(chainId) || chainId !== NEXUS_PROFILE.chainId ||
-      data.bridgePrivacyVersion !== 'private-v3' ||
+      data.bridgePrivacyVersion !== 'private-v3-canonical' ||
       data.cryloL1Network !== NEXUS_PROFILE.l1Network) {
     throw new Error('Nexus bridge API does not match the signed Electron network identity');
   }
@@ -176,6 +176,21 @@ async function getNexusRuntimeConfig(forceRefresh = false) {
     }
 
     contracts[name] = normalized;
+  }
+
+  // The V3 private bridge is a protocol upgrade, NOT a separate token.
+  // Do not accept a Foundation manifest pointing at the unused parallel
+  // wrapped asset or its new BridgeManager on existing Nexus 5546.
+  for (const [name,pinned] of [
+    ['wCryLo',NEXUS_PROFILE.wCryLoAddress],
+    ['BridgeManager',NEXUS_PROFILE.bridgeManagerAddress],
+    ['BridgeLedger',NEXUS_PROFILE.bridgeLedgerAddress],
+    ['BridgeReserveVault',NEXUS_PROFILE.bridgeReserveVaultAddress]
+  ]) {
+    if (!ethers.isAddress(pinned) ||
+        contracts[name] !== ethers.getAddress(pinned)) {
+      throw new Error('Nexus single-token V3 contract identity mismatch: '+name);
+    }
   }
 
   /*
@@ -222,6 +237,38 @@ async function getNexusRuntimeConfig(forceRefresh = false) {
   const genesis = await provider.getBlock(0);
   if (!genesis || genesis.hash.toLowerCase() !== NEXUS_PROFILE.genesisHash.toLowerCase()) {
     throw new Error('Nexus genesis mismatch: refusing to connect this wallet');
+  }
+  // Verify the EXISTING on-chain bridge lock, not merely the API manifest.
+  // An empty separate V3 token or newly published bridge must never replace
+  // the canonical 11-decimal wrapped asset displayed by Electron.
+  const canonicalToken = new ethers.Contract(contracts.wCryLo,[
+    'function bridgeManager() view returns(address)',
+    'function bridgeManagerLocked() view returns(bool)',
+    'function decimals() view returns(uint8)',
+    'function totalSupply() view returns(uint256)'
+  ],provider);
+  const canonicalManager = new ethers.Contract(contracts.BridgeManager,[
+    'function wCryLo() view returns(address)',
+    'function bridgeLedger() view returns(address)',
+    'function bridgeReserveVault() view returns(address)'
+  ],provider);
+  const canonicalReserve = new ethers.Contract(contracts.BridgeReserveVault,[
+    'function totalReserved() view returns(uint256)'
+  ],provider);
+  const [realManager,isLocked,precision,wrappedSupply,
+    managerToken,managerLedger,managerReserve,reserved] = await Promise.all([
+      canonicalToken.bridgeManager(),canonicalToken.bridgeManagerLocked(),
+      canonicalToken.decimals(),canonicalToken.totalSupply(),
+      canonicalManager.wCryLo(),canonicalManager.bridgeLedger(),
+      canonicalManager.bridgeReserveVault(),canonicalReserve.totalReserved()
+    ]);
+  if (!isLocked || Number(precision)!==11 ||
+      ethers.getAddress(realManager)!==contracts.BridgeManager ||
+      ethers.getAddress(managerToken)!==contracts.wCryLo ||
+      ethers.getAddress(managerLedger)!==contracts.BridgeLedger ||
+      ethers.getAddress(managerReserve)!==contracts.BridgeReserveVault ||
+      wrappedSupply!==reserved) {
+    throw new Error('Nexus canonical wCryLo bridge backing and authority mismatch');
   }
   const runtime = Object.freeze({
     platform: data.platform,
@@ -1281,7 +1328,7 @@ secureIpcHandle('nexus-burn-for-crylo', async (_, amountText, walletName, cryloA
       throw new Error('Private payout intent could not be verified; no burn submitted');
     }
 
-    const bridgeArtifact = require('./src/abis/BridgeManager.json');
+    const bridgeArtifact = require('./src/abis/BridgeManagerCanonical5546.json');
     const bridge = new ethers.Contract(
       runtime.contracts.BridgeManager, bridgeArtifact.abi, wallet
     );
@@ -5867,8 +5914,8 @@ secureIpcHandle('nexus-transactions', async (_, linkedAddress) => {
 
     const bridgeIface = new ethers.Interface([
       'event MintedFromCryLo(bytes32 indexed depositId,address indexed to,uint256 amount,uint8 intent)',
-      'event BurnedForCryLo(bytes32 indexed burnId,address indexed from,bytes32 destinationCommitment,uint256 amount)',
-      'event CryLoReleaseCompleted(bytes32 indexed burnId,address indexed nexusAddress,uint256 amount,bytes32 payoutTag)'
+      'event BurnedForCryLo(bytes32 indexed burnId,address indexed from,string cryloAddress,uint256 amount)',
+      'event CryLoReleaseCompleted(bytes32 indexed burnId,address indexed nexusAddress,string cryloAddress,uint256 amount,string cryloTxHash)'
     ]);
     for (const eventName of ['MintedFromCryLo','BurnedForCryLo','CryLoReleaseCompleted']) {
       await safeLogs({address:contracts.BridgeManager,fromBlock,toBlock:latest,
