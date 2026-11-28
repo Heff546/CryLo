@@ -1,4 +1,5 @@
 name: CryLo Testnet.31 Windows x64 targeted unsigned rebuild after CI-only verifier repair
+# Repair: on-volume staging for Windows C: -> D: runner separation.
 
 on:
   push:
