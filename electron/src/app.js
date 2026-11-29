@@ -4017,6 +4017,11 @@ function renderNexusInstallationDetails(
   ) {
     messageElement.textContent =
       `${tier} Node Service ${result.installedVersion || ''} is installed, current, and running.`;
+  } else if (action === 'ERROR') {
+    messageElement.textContent =
+      'Local Node Service files or processes do not prove on-chain ' +
+      'Operator/Validator registration. Registration is unverified; ' +
+      'node actions are unavailable until the Nexus connection works.';
   } else {
     messageElement.textContent =
       `${tier} Node Service installation status loaded.`;
@@ -4317,10 +4322,14 @@ async function refreshNexusOperatorDashboardOnce() {
       service.installed ? 'Yes' : 'No'
     );
 
+    // A systemd process can outlive a previous testnet registration.
+    // Make it explicit that process state is not on-chain node status.
     setNexusNodeDashboardText(
       'nexus-operator-running',
       service.running
-        ? 'Running'
+        ? registration.available === true && !registration.error
+          ? 'Local Service Running'
+          : 'Local Service Running (registration unverified)'
         : service.installed
           ? service.activeState || 'Stopped'
           : 'Not Installed'
