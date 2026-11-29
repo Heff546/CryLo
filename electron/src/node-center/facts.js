@@ -133,11 +133,20 @@
           configuration
         );
 
+      // A local service/configuration is not proof of an on-chain node.
+      // Only an explicitly verified registration can be treated as active.
+      const registrationAvailable =
+        registration.available === true &&
+        !asText(registration.error);
+
       const registered =
+        registrationAvailable &&
         registration.registered === true;
 
       const registrationTier =
-        tierLabel(registration.tier);
+        registrationAvailable
+          ? tierLabel(registration.tier)
+          : 'Unverified';
 
       const installationHealthy =
         installation.healthy === true;
@@ -160,7 +169,7 @@
 
         registration: Object.freeze({
           available:
-            registration.available !== false,
+            registrationAvailable,
           registered,
           tier:
             registrationTier,
