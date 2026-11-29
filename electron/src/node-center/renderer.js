@@ -180,6 +180,13 @@
           ? 'Validator'
           : 'Operator';
 
+      // A stale service process must never unlock on-chain actions
+      // when the current linked-wallet registration is unverified.
+      const registrationVerified =
+        state.action !== 'ERROR' &&
+        registration.available === true &&
+        !registration.error;
+
       return Object.freeze({
         action: state.action,
         statusType:
@@ -211,6 +218,7 @@
             actionUi.installAction ===
             'update',
           upToDateVisible:
+            registrationVerified &&
             installation.installed &&
             installation.healthy &&
             !installation.repairRequired &&
@@ -223,6 +231,7 @@
           updateText:
             `Update ${tier} Node`,
           disabled:
+            !registrationVerified ||
             actionRunning === true
         }),
         authorization: Object.freeze({
@@ -247,21 +256,25 @@
               ? `Renew ${tier} 72-Hour Authorization`
               : `Authorize ${tier} Node for 72 Hours`,
           disabled:
+            !registrationVerified ||
             actionRunning === true
         }),
         serviceControls: Object.freeze({
           startVisible:
             actionUi.startVisible === true,
           restartVisible:
+            registrationVerified &&
             service.running === true,
           stopVisible:
+            registrationVerified &&
             service.running === true,
           disabled:
+            !registrationVerified ||
             actionRunning === true
         }),
         registration: Object.freeze({
-          showOperator: true,
-          showValidator: true,
+          showOperator: registrationVerified,
+          showValidator: registrationVerified,
           operatorText:
             registration.registered &&
             registration.tier === 'Operator'
@@ -273,11 +286,14 @@
               ? 'Validator Active'
               : 'Become Validator',
           tierSelectionDisabled:
+            !registrationVerified ||
             registration.registered ||
             actionRunning === true,
           showDeregister:
+            registrationVerified &&
             registration.registered,
           showClaim:
+            registrationVerified &&
             registration.registered,
           tier
         })
