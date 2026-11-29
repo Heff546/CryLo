@@ -239,6 +239,35 @@ async function createValidatorRewardApprovalRuntime(
     options.env ||
     process.env;
 
+  if (
+    options.signingQueue !== undefined &&
+    typeof options.signingQueue.runExclusive !== 'function'
+  ) {
+    throw new TypeError('Invalid Validator signing queue');
+  }
+
+  let retired = false;
+
+  async function executeIfActive(operation) {
+    // Check when the queued operation actually begins,
+    // not when it is first submitted to the queue.
+    if (retired) {
+      throw new Error(
+        'Validator signing runtime retired'
+      );
+    }
+
+    return await operation();
+  }
+
+  const runSigningOperation =
+    options.signingQueue
+      ? operation =>
+          options.signingQueue.runExclusive(
+            () => executeIfActive(operation)
+          )
+      : operation => executeIfActive(operation);
+
   const configuredValues = [
     env
       .CRYLONEXUS_VALIDATOR_REWARD_APPROVAL_AUTHORIZATION_FILE,
@@ -371,65 +400,66 @@ async function createValidatorRewardApprovalRuntime(
   async function enqueueDecision(
     decision
   ) {
-    requirePlainObject(
-      decision,
-      'Validator reward eligibility decision'
-    );
-
-    const issuedAt =
-      deterministicApprovalIssuedAt(
+    return await runSigningOperation(async () => {
+      requirePlainObject(
         decision,
-        authorization
+        'Validator reward eligibility decision'
       );
 
-    if (
-      Date.parse(issuedAt) >=
-      Date.parse(
-        authorization.expiresAt
-      )
-    ) {
-      throw new Error(
-        'Validator reward approval authorization does not cover reward decision'
-      );
-    }
-
-    const approval =
-      buildSignedValidatorRewardApproval({
-        decision,
-
-        approvingValidatorAddress:
-          validatorAddress,
-
-        approvingValidatorNodeId:
-          validatorNodeId,
-
-        approvingSessionAddress:
-          session.sessionAddress,
-
-        finalizationContract:
+      const issuedAt =
+        deterministicApprovalIssuedAt(
+          decision,
           authorization
-            .finalizationContract,
+        );
 
-        issuedAt,
+      if (
+        Date.parse(issuedAt) >=
+        Date.parse(
+          authorization.expiresAt
+        )
+      ) {
+        throw new Error(
+          'Validator reward approval authorization does not cover reward decision'
+        );
+      }
 
-        privateKey:
-          session.privateKey
-      });
+      const approval =
+        buildSignedValidatorRewardApproval({
+          decision,
 
-    return await deliveryState
-      .enqueue({
-        authorization:
-          authorization
-            .authorization,
+          approvingValidatorAddress:
+            validatorAddress,
 
-        approval,
+          approvingValidatorNodeId:
+            validatorNodeId,
 
-        destinationHost,
-        destinationPort,
-        destinationRoute
-      });
+          approvingSessionAddress:
+            session.sessionAddress,
+
+          finalizationContract:
+            authorization
+              .finalizationContract,
+
+          issuedAt,
+
+          privateKey:
+            session.privateKey
+        });
+
+      return await deliveryState
+        .enqueue({
+          authorization:
+            authorization
+              .authorization,
+
+          approval,
+
+          destinationHost,
+          destinationPort,
+          destinationRoute
+        });
+    });
   }
-
   async function enqueueDecisions(
     decisions
   ) {
@@ -468,11 +498,19 @@ async function createValidatorRewardApprovalRuntime(
     null;
 
   async function processPending() {
-    return await processor
-      .processPending();
+    return await runSigningOperation(
+      async () =>
+        await processor.processPending()
+    );
   }
 
   function start() {
+    if (retired) {
+      throw new Error(
+        'Cannot restart a retired Validator signing runtime'
+      );
+    }
+
     if (timer !== null) {
       return;
     }
@@ -503,6 +541,13 @@ async function createValidatorRewardApprovalRuntime(
     }
   }
 
+  function retire() {
+    // Synchronous, irreversible retirement.
+    // No state files are deleted or reset.
+    retired = true;
+    stop();
+  }
+
   return Object.freeze({
     authorizationPath:
       authorization
@@ -530,7 +575,12 @@ async function createValidatorRewardApprovalRuntime(
     enqueueDecisions,
     processPending,
     start,
-    stop
+    stop,
+    retire,
+
+    isRetired() {
+      return retired;
+    }
   });
 }
 

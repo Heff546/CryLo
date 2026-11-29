@@ -4024,6 +4024,8 @@ function renderNexusInstallationDetails(
 }
 
 
+let nexusNodeRenewalRequired = false;
+
 async function refreshNexusOperatorDashboard() {
   const linkedAddress =
     getLinkedNexusAddress();
@@ -4212,6 +4214,13 @@ async function refreshNexusOperatorDashboard() {
         result.service?.activeState === 'active'
       );
 
+    nexusNodeRenewalRequired =
+      registered &&
+      (
+        operatorServiceRunning ||
+        authorization.exists === true
+      );
+
     setNexusNodeDashboardVisible(
       'nexus-operator-authorization-panel',
       registered && operatorServiceRunning
@@ -4263,7 +4272,7 @@ async function refreshNexusOperatorDashboard() {
 
     if (authorizationButton) {
       authorizationButton.textContent =
-        authorization.valid
+        nexusNodeRenewalRequired
           ? 'Renew 72-Hour Authorization'
           : 'Authorize Node for 72 Hours';
     }
@@ -4659,11 +4668,16 @@ async function authorizeNexusOperator() {
       button.textContent = 'Authorizing...';
     }
 
-    const result =
-      await window.crylo
-        .nexusAuthorizeOperator(
+    const renewal = nexusNodeRenewalRequired;
+
+    const result = renewal
+      ? await window.crylo.nexusRenewNode(
           State.walletName,
-        State.address
+          State.address
+        )
+      : await window.crylo.nexusAuthorizeOperator(
+          State.walletName,
+          State.address
         );
 
     if (!result?.ok) {
@@ -4678,7 +4692,9 @@ async function authorizeNexusOperator() {
     }
 
     alert(
-      'Node authorized for 72 hours.\n\n' +
+      (renewal
+        ? 'Node renewal staged. The existing session remains active.\n\n'
+        : 'Node authorized for 72 hours.\n\n') +
       `Expires: ${new Date(
         result.expiresAt
       ).toLocaleString()}`
@@ -4704,7 +4720,9 @@ async function authorizeNexusOperator() {
     if (button) {
       button.disabled = false;
       button.textContent =
-        'Authorize Node for 72 Hours';
+        nexusNodeRenewalRequired
+          ? 'Renew 72-Hour Authorization'
+          : 'Authorize Node for 72 Hours';
     }
   }
 }

@@ -70,6 +70,48 @@ const {
 } = require('./evidence/local-qualification');
 
 const {
+  finalizeCompletedOperatorWindows
+} = require('./evidence/operator-window-finalizer');
+
+const {
+  evaluatePendingRenewal
+} = require('./evidence/pending-renewal-gate');
+
+const {
+  verifyOnChainNodeRenewal
+} = require('./evidence/onchain-renewal-verifier');
+
+const {
+  selectStartupSessions
+} = require('./evidence/renewal-startup');
+
+const {
+  createRenewalSessionSlot,
+  createRenewalHandoffCoordinator
+} = require('./evidence/renewal-handoff-coordinator');
+
+const {
+  createOperatorRenewalCandidate,
+  createValidatorRenewalCandidate
+} = require('./evidence/renewal-runtime-candidates');
+
+const {
+  evaluateValidatorRenewal
+} = require('./evidence/validator-renewal-gate');
+
+const {
+  createValidatorSessionRouter
+} = require('./evidence/validator-session-router');
+
+const {
+  createOperatorSessionRouter
+} = require('./evidence/operator-session-router');
+
+const {
+  createRenewalOperationQueue
+} = require('./evidence/renewal-operation-queue');
+
+const {
   createValidatorRewardApprovalRuntime
 } = require(
   './evidence/validator-reward-approval-runtime'
@@ -149,6 +191,12 @@ async function run() {
     config,
     configPath
   } = await loadConfig();
+
+  const startupSessions = selectStartupSessions({
+    directory: path.dirname(path.resolve(configPath)),
+    tier: config.tier,
+    env: process.env
+  });
 
   const startedAt = nowIso();
 
@@ -267,15 +315,42 @@ async function run() {
     );
   }
 
+  if (
+    startupSessions.operator &&
+    localHeartbeatSetting !== '1'
+  ) {
+    throw new Error(
+      'Committed Operator renewal requires local heartbeats'
+    );
+  }
+
   let localHeartbeatRuntime = null;
   let localQualificationTracker = null;
+  let operatorPeerTracker = null;
+  let operatorSessionSlot = null;
+  let operatorSessionRouter = null;
+  let operatorRenewalCoordinator = null;
+  let validatorSessionSlot = null;
+  let validatorSessionRouter = null;
+  let validatorRenewalCoordinator = null;
+  let peerFinalizationRunning = false;
+  let previousRenewalGateStatus = null;
+  const nodeSigningQueue = createRenewalOperationQueue();
 
   if (localHeartbeatSetting === '1') {
     localHeartbeatRuntime =
       await createLocalHeartbeatRuntime({
         operatorAddress:
           config.operatorAddress,
-        nodeId
+        nodeId,
+        ...(startupSessions.operator
+          ? {
+              authorizationPath:
+                startupSessions.operator.authorizationPath,
+              keyPath:
+                startupSessions.operator.signingKeyPath
+            }
+          : {})
       });
 
     localQualificationTracker =
@@ -284,6 +359,18 @@ async function run() {
           config.operatorAddress,
         nodeId
       });
+
+    operatorSessionSlot = createRenewalSessionSlot({
+      sessionAddress:
+        localHeartbeatRuntime.sessionAddress,
+      heartbeatRuntime:
+        localHeartbeatRuntime,
+      peerTracker: null
+    });
+
+    operatorSessionRouter = createOperatorSessionRouter({
+      sessionSlot: operatorSessionSlot
+    });
 
     log(
       'info',
@@ -476,19 +563,84 @@ async function run() {
                 nodeId,
 
               dataDirectory:
-                config.service.dataDirectory
+                config.service.dataDirectory,
+
+              env:
+                selectStartupSessions({
+                  directory: path.dirname(path.resolve(configPath)),
+                  tier: 'Validator',
+                  env: process.env
+                }).validatorEnv,
+
+              signingQueue:
+                nodeSigningQueue
             });
 
+
           if (validatorRewardApprovalRuntime) {
+            validatorSessionSlot = createRenewalSessionSlot({
+              sessionAddress:
+                validatorRewardApprovalRuntime.sessionAddress,
+              approvalRuntime:
+                validatorRewardApprovalRuntime
+            });
+
+            validatorSessionRouter =
+              createValidatorSessionRouter({
+                sessionSlot: validatorSessionSlot
+              });
+
+            validatorRenewalCoordinator =
+              createRenewalHandoffCoordinator({
+                directory: path.dirname(path.resolve(configPath)),
+                tier: 'Validator',
+                sessionSlot: validatorSessionSlot,
+                signingQueue: nodeSigningQueue,
+
+                evaluateRenewal: () => {
+                  const current =
+                    validatorSessionSlot.current().approvalRuntime;
+
+                  return evaluateValidatorRenewal({
+                    directory: path.dirname(path.resolve(configPath)),
+                    activeAuthorizationPath: current.authorizationPath,
+                    activeKeyPath: current.sessionKeyPath,
+                    expectedNodeStaking: config.contracts.nodeStaking,
+                    finalizationContract: current.finalizationContract,
+                    verifyOnChainActivation: details =>
+                      verifyOnChainNodeRenewal({
+                        rpcUrl: config.rpcUrl,
+                        ...details
+                      })
+                  });
+                },
+
+                createCandidate: async input => {
+                  const prepared = input?.prepared || input;
+                  const current =
+                    validatorSessionSlot.current().approvalRuntime;
+
+                  return await createValidatorRenewalCandidate({
+                    prepared,
+                    validatorAddress: config.operatorAddress,
+                    validatorNodeId: nodeId,
+                    dataDirectory: config.service.dataDirectory,
+                    activeApprovalRuntime: current,
+                    env: process.env,
+                    signingQueue: nodeSigningQueue
+                  });
+                }
+              });
+
             const startupApprovalQueue =
-              await validatorRewardApprovalRuntime
+              await validatorSessionRouter
                 .enqueueDecisions(
                   rewardEligibilityState
                     .listDecisions()
                 );
 
             const startupApprovalDelivery =
-              await validatorRewardApprovalRuntime
+              await validatorSessionRouter
                 .processPending();
 
             validatorRewardApprovalRuntime
@@ -647,14 +799,14 @@ async function run() {
                   validatorRewardApprovalRuntime
                 ) {
                   const queuedApprovals =
-                    await validatorRewardApprovalRuntime
+                    await validatorSessionRouter
                       .enqueueDecisions(
                         rewardEligibilityState
                           .listDecisions()
                       );
 
                   const deliveredApprovals =
-                    await validatorRewardApprovalRuntime
+                    await validatorSessionRouter
                       .processPending();
 
                   rewardApprovalDelivery = {
@@ -861,6 +1013,53 @@ async function run() {
           )
       });
 
+    operatorPeerTracker = peerTracker;
+
+    // Startup initialization only. This attaches the
+    // current peer tracker to the original session.
+    // Later renewals adopt a complete replacement
+    // heartbeat/peer-tracker pair through the coordinator.
+    operatorSessionSlot.adoptValidated({
+      sessionAddress:
+        localHeartbeatRuntime.sessionAddress,
+      heartbeatRuntime:
+        localHeartbeatRuntime,
+      peerTracker
+    });
+
+
+    operatorRenewalCoordinator =
+      createRenewalHandoffCoordinator({
+        directory: path.dirname(path.resolve(configPath)),
+        tier: 'Operator',
+        sessionSlot: operatorSessionSlot,
+        signingQueue: nodeSigningQueue,
+
+        evaluateRenewal: () =>
+          evaluatePendingRenewal({
+            directory: path.dirname(path.resolve(configPath)),
+            expectedNodeStaking: config.contracts.nodeStaking,
+            verifyOnChainActivation: details =>
+              verifyOnChainNodeRenewal({
+                rpcUrl: config.rpcUrl,
+                ...details
+              })
+          }),
+
+        createCandidate: async input => {
+          const prepared = input?.prepared || input;
+          const active = operatorSessionSlot.current();
+
+          return await createOperatorRenewalCandidate({
+            prepared,
+            operatorAddress: config.operatorAddress,
+            nodeId,
+            activeHeartbeatRuntime: active.heartbeatRuntime,
+            activePeerTracker: active.peerTracker
+          });
+        }
+      });
+
     operatorTransportRuntime =
       await createOperatorTransportRuntime({
         host:
@@ -872,37 +1071,34 @@ async function run() {
         async onObservation(
           observation
         ) {
-          const signedObservation =
-            localHeartbeatRuntime
-              .signObservation(
-                observation
-              );
+          return await nodeSigningQueue.runExclusive(async () => {
+            const signedObservation =
+              await operatorSessionRouter
+                .signAndRecordObservation(
+                  observation
+                );
 
-          await peerTracker
-            .recordObservation(
-              signedObservation
+            log(
+              'info',
+              'distributed-observation-recorded',
+              {
+                observedOperatorAddress:
+                  signedObservation
+                    .observedOperatorAddress,
+                observedNodeId:
+                  signedObservation
+                    .observedNodeId,
+                result:
+                  signedObservation.result,
+                reasonCode:
+                  signedObservation
+                    .reasonCode,
+                observationHash:
+                  signedObservation
+                    .observationHash
+              }
             );
-
-          log(
-            'info',
-            'distributed-observation-recorded',
-            {
-              observedOperatorAddress:
-                signedObservation
-                  .observedOperatorAddress,
-              observedNodeId:
-                signedObservation
-                  .observedNodeId,
-              result:
-                signedObservation.result,
-              reasonCode:
-                signedObservation
-                  .reasonCode,
-              observationHash:
-                signedObservation
-                  .observationHash
-            }
-          );
+          });
         }
       });
 
@@ -941,6 +1137,143 @@ async function run() {
 
   async function heartbeat() {
     if (stopping) return;
+
+
+    // Existing coordinators perform final on-chain
+    // verification and durable session adoption.
+    // No Node Service restart or epoch reset.
+    if (config.tier === 'Operator' &&
+        operatorRenewalCoordinator) {
+      try {
+        const handoff =
+          await operatorRenewalCoordinator.attemptHandoff();
+
+        if (handoff.applied) {
+          const active = operatorSessionSlot.current();
+
+          localHeartbeatRuntime = active.heartbeatRuntime;
+          operatorPeerTracker = active.peerTracker;
+
+          log('info', 'operator-renewal-committed', {
+            sessionAddress: active.sessionAddress,
+            status: handoff.status
+          });
+        }
+      } catch (error) {
+        log('error', 'operator-renewal-handoff-failed', {
+          error: error.message
+        });
+      }
+    }
+
+    if (config.tier === 'Validator' &&
+        validatorRenewalCoordinator &&
+        validatorRewardApprovalRuntime) {
+      try {
+        const handoff =
+          await validatorRenewalCoordinator.attemptHandoff();
+
+        if (handoff.applied) {
+          const active = validatorSessionSlot.current();
+
+          validatorRewardApprovalRuntime =
+            active.approvalRuntime;
+
+          log('info', 'validator-renewal-committed', {
+            sessionAddress: active.sessionAddress,
+            status: handoff.status
+          });
+        }
+      } catch (error) {
+        log('error', 'validator-renewal-handoff-failed', {
+          error: error.message
+        });
+      }
+    }
+
+    if (
+      operatorSessionRouter?.hasPeerTracker() &&
+      !peerFinalizationRunning
+    ) {
+      peerFinalizationRunning = true;
+
+      try {
+        await nodeSigningQueue.runExclusive(async () => {
+          const result =
+            await operatorSessionRouter.finalizeCompletedWindows(new Date());
+
+        for (const report of result.reports) {
+          log(
+            'info',
+            'operator-window-finalized',
+            {
+              reportHash: report.reportHash,
+              windowStartedAt:
+                report.windowStartedAt,
+              windowEndedAt:
+                report.windowEndedAt
+            }
+          );
+        }
+        });
+      } catch (error) {
+        // Preserve unfinished evidence on failure.
+        // Never clear or reset the tracker.
+        log(
+          'error',
+          'operator-window-finalization-failed',
+          { error: error.message }
+        );
+      } finally {
+        peerFinalizationRunning = false;
+      }
+    }
+
+    // Inspect staged renewal without changing active credentials,
+    // restarting the service, or touching epoch evidence.
+    if (
+      config.tier === 'Operator' &&
+      localHeartbeatRuntime
+    ) {
+      try {
+        const gate = await evaluatePendingRenewal({
+          directory: path.dirname(configPath),
+          expectedNodeStaking:
+            config.contracts.nodeStaking,
+
+          verifyOnChainActivation: details =>
+            verifyOnChainNodeRenewal({
+              rpcUrl: config.rpcUrl,
+              ...details
+            })
+        });
+
+        if (gate.status !== previousRenewalGateStatus) {
+          log(
+            'info',
+            'node-renewal-gate-status',
+            {
+              status: gate.status,
+              applied: false
+            }
+          );
+
+          previousRenewalGateStatus = gate.status;
+        }
+      } catch (error) {
+        const failure = `REJECTED: ${error.message}`;
+
+        if (failure !== previousRenewalGateStatus) {
+          log(
+            'warn',
+            'node-renewal-gate-rejected',
+            { error: error.message }
+          );
+
+          previousRenewalGateStatus = failure;
+        }
+      }
+    }
 
     const timestamp = nowIso();
 
@@ -1343,9 +1676,10 @@ async function run() {
 
     if (localHeartbeatRuntime) {
       try {
-        const signedHeartbeat =
-          await localHeartbeatRuntime
-            .writeHeartbeat(status);
+        await nodeSigningQueue.runExclusive(async () => {
+          const signedHeartbeat =
+            await operatorSessionRouter
+              .writeHeartbeat(status);
 
         let localQualification = null;
 
@@ -1396,6 +1730,7 @@ async function run() {
                 : null
           }
         );
+        });
       } catch (error) {
         log(
           'error',

@@ -11,6 +11,12 @@ const { spawn, spawnSync } = require('child_process');
 const http = require('http');
 const os = require('os');
 const { ethers } = require('ethers');
+const {
+  activateNodeWithReceipt
+} = require('./security/node-activation');
+const {
+  assertNodeServiceMayStart
+} = require('./security/node-service-policy');
 const { privateReleaseCommitment, requireBridgeApiUrl } = require('./security/private-bridge');
 const { rememberBridgeStatusCapability, bridgeStatusCapability } = require('./security/bridge-status-capabilities');
 const NEXUS_PROFILE = require('./security/nexus-network-profile.json');
@@ -3730,6 +3736,37 @@ async function controlOperatorService(action) {
     );
   }
 
+  // Stop is always permitted. Starting or restarting
+  // requires the current wallet-signed, on-chain activation.
+  if (action !== 'stop') {
+    const nodePaths = getOperatorPaths();
+
+    const configResult =
+      readJsonFileSafe(nodePaths.config);
+
+    const authorizationResult =
+      readJsonFileSafe(nodePaths.authorization);
+
+    if (
+      !configResult.data ||
+      !authorizationResult.data
+    ) {
+      throw new Error(
+        'Node Service requires a valid 72-hour authorization'
+      );
+    }
+
+    const runtime =
+      await getNexusRuntimeConfig();
+
+    await assertNodeServiceMayStart({
+      config: configResult.data,
+      authorization: authorizationResult.data,
+      runtime,
+      ethers
+    });
+  }
+
   if (IS_LINUX) {
     const result = await runLocalCommand(
       'systemctl',
@@ -4565,6 +4602,53 @@ secureIpcHandle(
         );
       }
 
+      // Initial authorization only.
+      // Existing sessions require safe renewal.
+      const existingCredentials = [
+        paths.authorization,
+        paths.signingKey,
+        path.join(
+          paths.directory,
+          'validator-reward-approval-authorization.json'
+        ),
+        path.join(
+          paths.directory,
+          'validator-session.key'
+        ),
+        path.join(
+          paths.directory,
+          'active-operator-session.json'
+        ),
+        path.join(
+          paths.directory,
+          'active-validator-session.json'
+        ),
+        path.join(
+          paths.directory,
+          'pending-renewal'
+        ),
+        path.join(
+          paths.directory,
+          'pending-validator-renewal'
+        )
+      ];
+
+      if (
+        service.running === true ||
+        existingCredentials.some(file => fs.existsSync(file))
+      ) {
+        throw new Error(
+          'Existing node authorization cannot be replaced or restarted. ' +
+          'Use the protected Node Renewal workflow.'
+        );
+      }
+
+      if (configResult.data.tier === 'Validator') {
+        throw new Error(
+          'Validator authorization requires the dedicated EIP-712 workflow.'
+        );
+      }
+
       const runtime =
         await getNexusRuntimeConfig();
 
@@ -4590,14 +4674,18 @@ secureIpcHandle(
       const configuredNodeStakingAddress =
         configResult.data.contracts?.nodeStaking;
 
+      if (
+        !ethers.isAddress(configuredNodeStakingAddress) ||
+        ethers.getAddress(configuredNodeStakingAddress) !==
+          runtime.contracts.NodeStaking
+      ) {
+        throw new Error(
+          'Node Service configuration references a different NodeStaking contract. Current Nexus registration is required.'
+        );
+      }
+
       const nodeStakingAddress =
-        ethers.isAddress(
-          configuredNodeStakingAddress
-        )
-          ? ethers.getAddress(
-              configuredNodeStakingAddress
-            )
-          : runtime.contracts.NodeStaking;
+        runtime.contracts.NodeStaking;
 
       const nodeArtifact =
         require('./src/abis/CryLoNodeStaking.json');
@@ -4634,6 +4722,14 @@ secureIpcHandle(
         );
       }
 
+      try {
+        await node.getActivationCheckpointCount(wallet.address);
+      } catch (_) {
+        throw new Error(
+          'The deployed NodeStaking contract does not support the required 72-hour activation interface.'
+        );
+      }
+
       const nodeId =
         configResult.data.nodeIdentity?.publicId ||
         `operator-${wallet.address.slice(2)}`;
@@ -4664,17 +4760,27 @@ secureIpcHandle(
         };
       }
 
+      const activation =
+        await activateNodeWithReceipt({
+          node,
+          wallet,
+          provider: runtime.provider
+        });
+
+      // Never issue local service credentials until
+      // the wallet owner's on-chain activation is verified.
       const sessionWallet =
         ethers.Wallet.createRandom();
 
-      const issuedAt =
-        new Date().toISOString();
+      const issuedAt = activation.issuedAt;
+      const expiresAt = activation.expiresAt;
 
-      const expiresAt =
-        new Date(
-          Date.now() +
-          OPERATOR_AUTHORIZATION_LIFETIME_MS
-        ).toISOString();
+      if (
+        Date.parse(expiresAt) - Date.parse(issuedAt) !==
+        OPERATOR_AUTHORIZATION_LIFETIME_MS
+      ) {
+        throw new Error('Node activation lifetime mismatch');
+      }
 
       const delegation = {
         version: 1,
@@ -4798,10 +4904,14 @@ secureIpcHandle(
         issuedAt,
         expiresAt,
         remainingSeconds:
-          Math.floor(
-            OPERATOR_AUTHORIZATION_LIFETIME_MS /
-            1000
+          Math.max(
+            0,
+            Math.floor(
+              (Date.parse(expiresAt) - Date.now()) / 1000
+            )
           ),
+        activationTxHash: activation.txHash,
+        activationBlockNumber: activation.blockNumber,
         authorizationPath:
           paths.authorization
       };
@@ -4812,6 +4922,238 @@ secureIpcHandle(
           error.shortMessage ||
           error.reason ||
           error.message
+      };
+    }
+  }
+);
+
+secureIpcHandle(
+  'nexus-renew-node',
+  async (_event, walletName, cryloAddress) => {
+    try {
+      const {
+        NODE_STAKING
+      } = require(
+        './security/node-activation-checkpoint'
+      );
+
+      const {
+        activateAndStageNodeRenewal
+      } = require(
+        './security/activate-and-stage-node-renewal'
+      );
+
+      const paths = getOperatorPaths();
+      const configResult = readJsonFileSafe(paths.config);
+
+      if (!configResult.data) {
+        throw new Error(
+          'Node Service configuration is unavailable'
+        );
+      }
+
+      const config = configResult.data;
+      const tier = config.tier;
+      const nodeId = config.nodeIdentity?.publicId;
+
+      if (
+        (tier !== 'Operator' && tier !== 'Validator') ||
+        !nodeId
+      ) {
+        throw new Error(
+          'Configured node tier or identity is invalid'
+        );
+      }
+
+      const service = await readOperatorServiceStatus();
+
+      if (!service.installed || !service.running) {
+        throw new Error(
+          'The existing Node Service must be installed and running'
+        );
+      }
+
+      const runtime = await getNexusRuntimeConfig();
+
+      if (
+        ethers.getAddress(runtime.contracts.NodeStaking) !==
+          ethers.getAddress(NODE_STAKING) ||
+        ethers.getAddress(config.contracts.nodeStaking) !==
+          ethers.getAddress(NODE_STAKING)
+      ) {
+        throw new Error(
+          'Canonical NodeStaking contract mismatch'
+        );
+      }
+
+      const wallet = loadBoundNexusWallet(
+        walletName,
+        cryloAddress
+      ).connect(runtime.provider);
+
+      if (
+        ethers.getAddress(wallet.address) !==
+        ethers.getAddress(config.operatorAddress)
+      ) {
+        throw new Error(
+          'Bound Nexus wallet does not match the node'
+        );
+      }
+
+      // Use the existing runtime's committed-session
+      // resolver for both initial and renewed sessions.
+      const storeLocations = [
+        path.join(
+          process.resourcesPath,
+          'operator-runtime',
+          'src',
+          'evidence',
+          'renewal-session-store.js'
+        ),
+        path.join(
+          __dirname,
+          '..',
+          'node-operator',
+          'runtime',
+          'src',
+          'evidence',
+          'renewal-session-store.js'
+        )
+      ];
+
+      const storeFile = storeLocations.find(
+        candidate => fs.existsSync(candidate)
+      );
+
+      if (!storeFile) {
+        throw new Error(
+          'Bundled Node Service session resolver unavailable'
+        );
+      }
+
+      const {
+        resolveSelectedSession
+      } = require(storeFile);
+
+      const defaultAuthorizationPath =
+        tier === 'Operator'
+          ? paths.authorization
+          : (
+              process.env
+                .CRYLONEXUS_VALIDATOR_REWARD_APPROVAL_AUTHORIZATION_FILE ||
+              path.join(
+                paths.directory,
+                'validator-reward-approval-authorization.json'
+              )
+            );
+
+      const defaultSigningKeyPath =
+        tier === 'Operator'
+          ? paths.signingKey
+          : (
+              process.env
+                .CRYLONEXUS_VALIDATOR_SESSION_KEY_FILE ||
+              path.join(
+                paths.directory,
+                'validator-session.key'
+              )
+            );
+
+      const selected = resolveSelectedSession({
+        directory: paths.directory,
+        tier,
+        defaultAuthorizationPath,
+        defaultSigningKeyPath
+      });
+
+      const authorizationPath =
+        selected.authorizationPath;
+
+      const signingKeyPath =
+        selected.signingKeyPath;
+
+      if (!authorizationPath || !signingKeyPath) {
+        throw new Error(
+          'Current Node Service credentials cannot be resolved'
+        );
+      }
+
+      let finalizationContract;
+
+      if (tier === 'Validator') {
+        const activeAuthorization =
+          readJsonFileSafe(authorizationPath);
+
+        finalizationContract =
+          activeAuthorization.data
+            ?.delegation
+            ?.finalizationContract;
+
+        if (!ethers.isAddress(finalizationContract)) {
+          throw new Error(
+            'Current Validator finalization contract unavailable'
+          );
+        }
+      }
+
+      const staged =
+        await activateAndStageNodeRenewal({
+          provider: runtime.provider,
+          signer: wallet,
+          tier,
+          directory: paths.directory,
+          nodeId,
+          nodeStaking: NODE_STAKING,
+          finalizationContract,
+          activeAuthorizationPath: authorizationPath,
+          activeKeyPath: signingKeyPath,
+
+          requestConfirmation: async details => {
+            const confirmation =
+              await dialog.showMessageBox(mainWindow, {
+                type: 'question',
+                buttons: [
+                  'Renew Node',
+                  'Cancel'
+                ],
+                defaultId: 1,
+                cancelId: 1,
+                title: 'Renew CryLoNexus Node',
+                message:
+                  `Renew ${details.tier} activation for 72 hours?`,
+                detail:
+                  'This submits a Nexus activation transaction. ' +
+                  'The current Node Service stays running. ' +
+                  'Replacement signing credentials are staged ' +
+                  'until the runtime completes its verified handoff.'
+              });
+
+            return confirmation.response === 0;
+          }
+        });
+
+      if (staged.status === 'CANCELLED') {
+        return {
+          ok: false,
+          cancelled: true,
+          status: 'CANCELLED'
+        };
+      }
+
+      return {
+        ok: true,
+        ...staged
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error?.shortMessage ||
+          error?.reason ||
+          error?.message ||
+          'Node renewal failed',
+        transactionHash:
+          error?.transactionHash || null
       };
     }
   }
@@ -5041,10 +5383,19 @@ secureIpcHandle('nexus-operator-dashboard', async (_, linkedAddress) => {
     const configuredNodeStakingAddress =
       configResult.data?.contracts?.nodeStaking;
 
+    if (
+      configuredNodeStakingAddress &&
+      (!ethers.isAddress(configuredNodeStakingAddress) ||
+       ethers.getAddress(configuredNodeStakingAddress) !==
+         nexusRuntime.contracts.NodeStaking)
+    ) {
+      response.registration.error =
+        'Installed node configuration references a different NodeStaking deployment.';
+      return response;
+    }
+
     const nodeStakingAddress =
-      ethers.isAddress(configuredNodeStakingAddress)
-        ? ethers.getAddress(configuredNodeStakingAddress)
-        : nexusRuntime.contracts.NodeStaking;
+      nexusRuntime.contracts.NodeStaking;
 
     const nodeArtifact =
       require('./src/abis/CryLoNodeStaking.json');

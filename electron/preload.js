@@ -95,6 +95,13 @@ contextBridge.exposeInMainWorld('crylo', {
       cryloAddress
     ),
 
+  nexusRenewNode: (walletName, cryloAddress) =>
+    ipcRenderer.invoke(
+      'nexus-renew-node',
+      walletName,
+      cryloAddress
+    ),
+
   nexusRegisterOperator: (walletName, cryloAddress) =>
     ipcRenderer.invoke('nexus-register-operator', walletName, cryloAddress),
 
