@@ -299,3 +299,23 @@ test(
     );
   }
 );
+
+test(
+  'registration API failure takes precedence over stale service and authorization',
+  () => {
+    const state = buildNodeCenterState(
+      readyFacts({
+        registration: {
+          available: false,
+          registered: true,
+          tier: 'Operator',
+          error: 'Bridge API URL is not configured'
+        }
+      })
+    );
+
+    assert.equal(state.action, ACTIONS.ERROR);
+    assert.equal(state.facts.registration.registered, false);
+    assert.match(state.view.message, /Bridge API URL/);
+  }
+);
