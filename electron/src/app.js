@@ -4027,10 +4027,31 @@ function renderNexusInstallationDetails(
 let nexusNodeRenewalRequired = false;
 
 async function refreshNexusOperatorDashboard() {
+  // Serialize Node Center refreshes from tab navigation, timers and actions.
+  // Never let a late request replace a newer registration verdict.
+  if (nexusNodeCenterRefreshPromise) {
+    return nexusNodeCenterRefreshPromise;
+  }
+
+  const refresh = refreshNexusOperatorDashboardOnce();
+  nexusNodeCenterRefreshPromise = refresh;
+
+  try {
+    return await refresh;
+  } finally {
+    if (nexusNodeCenterRefreshPromise === refresh) {
+      nexusNodeCenterRefreshPromise = null;
+    }
+  }
+}
+
+async function refreshNexusOperatorDashboardOnce() {
   const linkedAddress =
     getLinkedNexusAddress();
 
   if (!linkedAddress) {
+    nexusNodeRenewalRequired = false;
+
     renderNexusNodeCenterSnapshot({
       linkedAddress: null,
       dashboardResult: {},
@@ -4086,14 +4107,18 @@ async function refreshNexusOperatorDashboard() {
     return;
   }
 
-  setNexusNodeSmartStatus({
-    type: 'setup',
-    eyebrow: 'Refreshing status',
-    title: 'Loading Node Center',
-    message:
-      'Checking registration, Node Service, connection, uptime, and reward eligibility.',
-    currentStep: 'Checking Node'
-  });
+  // Keep the last verified/unavailable verdict visible during refreshes.
+  // Replacing it with a loading card on every poll causes a flashing banner.
+  if (!currentNexusNodeCenterState) {
+    setNexusNodeSmartStatus({
+      type: 'setup',
+      eyebrow: 'Refreshing status',
+      title: 'Loading Node Center',
+      message:
+        'Checking registration, Node Service, connection, uptime, and reward eligibility.',
+      currentStep: 'Checking Node'
+    });
+  }
 
   try {
     const [
@@ -4109,6 +4134,7 @@ async function refreshNexusOperatorDashboard() {
     ]);
 
     if (!result || result.ok === false) {
+      nexusNodeRenewalRequired = false;
       console.error(
         'Nexus operator dashboard request failed:',
         result?.error || 'Unknown dashboard error'
@@ -4455,21 +4481,16 @@ async function refreshNexusOperatorDashboard() {
     );
 
     if (registration.error) {
+      // The Node Center state renderer already displays the specific error.
+      // Do not overwrite it with a generic warning after rendering.
+      nexusNodeRenewalRequired = false;
       console.error(
         'Nexus registration verification failed:',
         registration.error
       );
-
-      setNexusNodeSmartStatus({
-        type: 'danger',
-        eyebrow: 'Verification unavailable',
-        title: 'Registration could not be verified',
-        message:
-          'The wallet could not securely verify the current node registration. Check the Nexus connection and refresh the Node Center.',
-        currentStep: 'Retry Verification'
-      });
     }
   } catch (error) {
+    nexusNodeRenewalRequired = false;
     console.error(
       'Unable to load Nexus operator dashboard:',
       error
