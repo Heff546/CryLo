@@ -115,8 +115,11 @@
 
         registration: Object.freeze({
           available:
-            registration.available !== false,
+            registration.available === true &&
+            !asText(registration.error),
           registered:
+            registration.available === true &&
+            !asText(registration.error) &&
             asBoolean(registration.registered),
           tier:
             asText(
