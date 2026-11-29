@@ -270,3 +270,49 @@ test(
     );
   }
 );
+
+test(
+  'legacy local service does not prove a verified node registration',
+  () => {
+    const facts = buildNodeCenterFacts({
+      linkedAddress:
+        '0x1111111111111111111111111111111111111111',
+      dashboardResult: dashboard({
+        registration: {
+          available: false,
+          registered: true,
+          tier: '1',
+          error: 'Bridge API URL is not configured'
+        },
+        service: {
+          running: true,
+          activeState: 'active'
+        }
+      }),
+      installationResult: installation()
+    });
+
+    assert.equal(facts.registration.available, false);
+    assert.equal(facts.registration.registered, false);
+    assert.equal(facts.registration.tier, 'Unverified');
+    assert.equal(facts.service.running, true);
+    assert.match(facts.registration.error, /Bridge API/);
+  }
+);
+
+test(
+  'missing registration verdict must never default to available',
+  () => {
+    const facts = buildNodeCenterFacts({
+      linkedAddress:
+        '0x1111111111111111111111111111111111111111',
+      dashboardResult: dashboard({
+        registration: {}
+      }),
+      installationResult: installation()
+    });
+
+    assert.equal(facts.registration.available, false);
+    assert.equal(facts.registration.registered, false);
+  }
+);
