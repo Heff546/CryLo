@@ -263,3 +263,38 @@ test(
     );
   }
 );
+
+test(
+  'unverified registration hides actions despite legacy service running',
+  () => {
+    const state = buildNodeCenterState(
+      facts({
+        registration: {
+          available: false,
+          registered: true,
+          tier: 'Operator',
+          error: 'Bridge API URL is not configured'
+        }
+      })
+    );
+
+    const model = deriveRendererModel(state);
+
+    assert.equal(model.action, 'ERROR');
+    assert.equal(model.statusType, 'danger');
+    assert.equal(model.registration.showOperator, false);
+    assert.equal(model.registration.showValidator, false);
+    assert.equal(model.registration.showDeregister, false);
+    assert.equal(model.registration.showClaim, false);
+    assert.equal(model.registration.tierSelectionDisabled, true);
+    assert.equal(model.authorization.visible, false);
+    assert.equal(model.authorization.disabled, true);
+    assert.equal(model.serviceControls.startVisible, false);
+    assert.equal(model.serviceControls.restartVisible, false);
+    assert.equal(model.serviceControls.stopVisible, false);
+    assert.equal(model.serviceControls.disabled, true);
+    assert.equal(model.install.upToDateVisible, false);
+    assert.equal(model.install.disabled, true);
+    assert.match(model.banner.message, /Bridge API/);
+  }
+);
