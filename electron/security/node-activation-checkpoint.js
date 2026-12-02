@@ -6,7 +6,7 @@ const CHAIN_ID = 5546n;
 const ACTIVATION_SECONDS = 72 * 3600;
 
 const NODE_STAKING =
-  '0xf2eeCc937E65553C79fB0e81a5B2cDc4C08c6609';
+  '0x49a1733c325E1880b3bE3Bb8A2895292BAC653f3';
 
 const ABI = [
   'function activateNode()',
