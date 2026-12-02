@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('./private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -101,7 +102,7 @@ async function signedAuth(tier, owner, session, nodeId, issued) {
 
 for (const tier of ['Operator', 'Validator']) {
   test(`${tier} supports two renewals without epoch reset`, async () => {
-    const dir = fs.mkdtempSync(
+    const dir = fixtureStorage.mkdtempSync(
       path.join(os.tmpdir(), 'crylo-repeat-renewal-')
     );
 
@@ -116,9 +117,9 @@ for (const tier of ['Operator', 'Validator']) {
       const nodeId = `${tier.toLowerCase()}-repeat`;
       const data = path.join(dir, 'data', 'verification');
 
-      fs.mkdirSync(data, { recursive: true });
+      fixtureStorage.mkdirSync(data, { recursive: true });
 
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         path.join(dir, 'operator.json'),
         JSON.stringify({
           tier,
@@ -145,7 +146,7 @@ for (const tier of ['Operator', 'Validator']) {
           : 'validator-session.key'
       );
 
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         activeAuthPath,
         JSON.stringify(await signedAuth(
           tier, owner, sessions[0], nodeId, NOW - 24 * HOUR
@@ -153,7 +154,7 @@ for (const tier of ['Operator', 'Validator']) {
         { mode: 0o600 }
       );
 
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         activeKeyPath,
         sessions[0].privateKey,
         { mode: 0o600 }
@@ -161,7 +162,7 @@ for (const tier of ['Operator', 'Validator']) {
 
       const evidence = path.join(data, 'epoch-progress.json');
 
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         evidence,
         '{"completedWindows":40,"activeWindow":41}'
       );
@@ -205,15 +206,15 @@ for (const tier of ['Operator', 'Validator']) {
             nowMs: issue
           });
         } else {
-          fs.mkdirSync(pending, { mode: 0o700 });
+          fixtureStorage.mkdirSync(pending, { mode: 0o700 });
 
-          fs.writeFileSync(
+          fixtureStorage.writeFileSync(
             path.join(pending, 'authorization.json'),
             JSON.stringify(authorization),
             { mode: 0o600 }
           );
 
-          fs.writeFileSync(
+          fixtureStorage.writeFileSync(
             path.join(pending, keyName),
             sessions[round].privateKey,
             { mode: 0o600 }
@@ -227,7 +228,7 @@ for (const tier of ['Operator', 'Validator']) {
               ? NOW - 24 * HOUR + AUTH
               : previousIssued + AUTH;
 
-          fs.writeFileSync(
+          fixtureStorage.writeFileSync(
             path.join(pending, 'transition.json'),
             JSON.stringify({
               version: 1,

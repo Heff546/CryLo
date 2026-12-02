@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('./private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -61,13 +62,13 @@ function digest(file) {
 }
 
 function temporaryDirectory() {
-  return fs.mkdtempSync(
+  return fixtureStorage.mkdtempSync(
     path.join(os.tmpdir(), 'crylo-real-handoff-')
   );
 }
 
 function writePrivate(file, value) {
-  fs.writeFileSync(file, value, {
+  fixtureStorage.writeFileSync(file, value, {
     mode: 0o600
   });
 }
@@ -164,8 +165,8 @@ async function fixture(tier) {
   const verification =
     path.join(dataDirectory, 'verification');
 
-  fs.mkdirSync(pendingDirectory, { mode: 0o700 });
-  fs.mkdirSync(verification, { recursive: true });
+  fixtureStorage.mkdirSync(pendingDirectory, { mode: 0o700 });
+  fixtureStorage.mkdirSync(verification, { recursive: true });
 
   const oldAuth =
     path.join(directory, 'authorization.json');
@@ -228,7 +229,7 @@ async function fixture(tier) {
   const epochFile =
     path.join(verification, 'epoch-progress.json');
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     epochFile,
     '{"completedWindows":40,"activeWindow":41}'
   );
@@ -276,7 +277,7 @@ test(
 
       // Existing finalized evidence has a persistent
       // location which must not change.
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         peerStatePath,
         JSON.stringify({
           version: 2,

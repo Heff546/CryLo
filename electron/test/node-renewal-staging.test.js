@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('../../node-operator/runtime/test/private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -48,7 +49,7 @@ async function makeAuthorization(owner, session, issued, nodeId) {
 }
 
 test('renewal stages credentials without resetting epoch evidence', async () => {
-  const dir = fs.mkdtempSync(
+  const dir = fixtureStorage.mkdtempSync(
     path.join(os.tmpdir(), 'crylo-renewal-stage-')
   );
 
@@ -76,7 +77,7 @@ test('renewal stages credentials without resetting epoch evidence', async () => 
       sequence: path.join(dir, 'heartbeat', 'sequence.json')
     };
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(dir, 'operator.json'),
       JSON.stringify({
         operatorAddress: owner.address,
@@ -86,19 +87,19 @@ test('renewal stages credentials without resetting epoch evidence', async () => 
     );
 
     for (const file of Object.values(files)) {
-      fs.mkdirSync(path.dirname(file), {
+      fixtureStorage.mkdirSync(path.dirname(file), {
         recursive: true
       });
     }
 
-    fs.writeFileSync(files.auth, JSON.stringify(oldAuth));
-    fs.writeFileSync(files.key, oldSession.privateKey);
+    fixtureStorage.writeFileSync(files.auth, JSON.stringify(oldAuth));
+    fixtureStorage.writeFileSync(files.key, oldSession.privateKey);
 
-    fs.writeFileSync(files.local,
+    fixtureStorage.writeFileSync(files.local,
       '{"receivedHeartbeats":9,"windowStartedAt":"preserved"}');
-    fs.writeFileSync(files.peer,
+    fixtureStorage.writeFileSync(files.peer,
       '{"finalized":[{"window":"previous"}]}');
-    fs.writeFileSync(files.sequence,
+    fixtureStorage.writeFileSync(files.sequence,
       '{"nextSequence":1234,"protocolVersion":"1.0.0"}');
 
     const before = Object.fromEntries(
@@ -133,10 +134,14 @@ test('renewal stages credentials without resetting epoch evidence', async () => 
       path.join(pending, 'signing-key')
     ));
 
-    assert.equal(
-      fs.statSync(path.join(pending, 'signing-key')).mode & 0o077,
-      0
-    );
+    if (process.platform === 'win32') {
+      fixtureStorage.assertWindowsPrivatePath(pending, true);
+      for (const name of ['signing-key', 'authorization.json', 'transition.json']) {
+        fixtureStorage.assertWindowsPrivatePath(path.join(pending, name));
+      }
+    } else {
+      assert.equal(fs.statSync(path.join(pending, 'signing-key')).mode & 0o077, 0);
+    }
 
     assert.equal(
       Date.parse(result.handoffNotBefore) % (20 * 60000),

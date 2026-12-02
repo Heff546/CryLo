@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('./private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const { Wallet } = require('ethers');
@@ -21,7 +22,7 @@ const {
 } = require('../src/evidence/renewal-session-store');
 
 function fixture() {
-  const dir = fs.mkdtempSync(
+  const dir = fixtureStorage.mkdtempSync(
     path.join(os.tmpdir(), 'crylo-atomic-adoption-')
   );
 
@@ -32,7 +33,7 @@ function fixture() {
     dir, 'pending-validator-renewal'
   );
 
-  fs.mkdirSync(pending, { mode: 0o700 });
+  fixtureStorage.mkdirSync(pending, { mode: 0o700 });
 
   const expiresAt =
     new Date(Date.now() + 72 * 3600000).toISOString();
@@ -45,7 +46,7 @@ function fixture() {
     pending, 'session.key'
   );
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     auth,
     JSON.stringify({
       delegation: {
@@ -56,13 +57,13 @@ function fixture() {
     { mode: 0o600 }
   );
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     key,
     next.privateKey,
     { mode: 0o600 }
   );
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     path.join(pending, 'transition.json'),
     JSON.stringify({ renewedExpiresAt: expiresAt }),
     { mode: 0o600 }

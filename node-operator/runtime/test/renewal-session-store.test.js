@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('./private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -23,7 +24,7 @@ function digest(file) {
 for (const tier of ['Operator', 'Validator']) {
   test(`${tier} renewal selection survives reboot without evidence loss`,
     () => {
-      const root = fs.mkdtempSync(
+      const root = fixtureStorage.mkdtempSync(
         path.join(os.tmpdir(), 'crylo-session-recovery-')
       );
 
@@ -43,8 +44,8 @@ for (const tier of ['Operator', 'Validator']) {
         const pending = path.join(root, pendingName);
         const data = path.join(root, 'data');
 
-        fs.mkdirSync(pending, { mode: 0o700 });
-        fs.mkdirSync(data, { mode: 0o700 });
+        fixtureStorage.mkdirSync(pending, { mode: 0o700 });
+        fixtureStorage.mkdirSync(data, { mode: 0o700 });
 
         const oldAuth = path.join(
           root, 'authorization.json'
@@ -62,15 +63,15 @@ for (const tier of ['Operator', 'Validator']) {
           data, 'validator-pending-approvals.json'
         );
 
-        fs.writeFileSync(oldAuth, '{"session":"old"}');
-        fs.writeFileSync(oldKey, 'previous-secret');
+        fixtureStorage.writeFileSync(oldAuth, '{"session":"old"}');
+        fixtureStorage.writeFileSync(oldKey, 'previous-secret');
 
-        fs.writeFileSync(
+        fixtureStorage.writeFileSync(
           evidence,
           '{"completedWindows":40,"activeWindow":41}'
         );
 
-        fs.writeFileSync(
+        fixtureStorage.writeFileSync(
           approvals,
           '{"pending":3,"delivered":21}'
         );
@@ -83,7 +84,7 @@ for (const tier of ['Operator', 'Validator']) {
           pending, keyName
         );
 
-        fs.writeFileSync(
+        fixtureStorage.writeFileSync(
           stagedAuth,
           JSON.stringify({
             sessionAddress: session.address
@@ -91,7 +92,7 @@ for (const tier of ['Operator', 'Validator']) {
           { mode: 0o600 }
         );
 
-        fs.writeFileSync(
+        fixtureStorage.writeFileSync(
           stagedKey,
           session.privateKey,
           { mode: 0o600 }

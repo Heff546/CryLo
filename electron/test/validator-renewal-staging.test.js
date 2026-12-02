@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('../../node-operator/runtime/test/private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -70,7 +71,7 @@ async function makeAuthorization(
 
 test('two Validator renewals preserve active approval history',
 async () => {
-  const dir = fs.mkdtempSync(
+  const dir = fixtureStorage.mkdtempSync(
     path.join(os.tmpdir(), 'crylo-validator-stage-')
   );
 
@@ -90,9 +91,9 @@ async () => {
 
     const root = path.join(dir, 'data', 'verification');
 
-    fs.mkdirSync(root, { recursive: true });
+    fixtureStorage.mkdirSync(root, { recursive: true });
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(dir, 'operator.json'),
       JSON.stringify({
         tier: 'Validator',
@@ -119,13 +120,13 @@ async () => {
       nowSeconds - 6 * 3600
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       authPath,
       JSON.stringify(old.authorization),
       { mode: 0o600 }
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       keyPath,
       old.sessionPrivateKey,
       { mode: 0o600 }
@@ -141,12 +142,12 @@ async () => {
       'validator-consensus-state.json'
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       approvals,
       '{"schemaVersion":1,"deliveries":{"historical":"preserved"}}'
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       consensus,
       '{"completedWindows":40,"approvedWindows":40}'
     );

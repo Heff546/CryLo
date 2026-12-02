@@ -4,7 +4,7 @@ const path = require('node:path');
 
 // The exact same reviewed ACL implementation ships in operator-runtime.
 function implementation() {
-  const file = process.versions.electron && process.resourcesPath
+  const file = process.versions.electron && require('electron').app?.isPackaged
     ? path.join(process.resourcesPath, 'operator-runtime', 'src', 'evidence', 'windows-private-acl.js')
     : path.resolve(__dirname, '..', '..', 'node-operator', 'runtime', 'src', 'evidence', 'windows-private-acl.js');
   return require(file);

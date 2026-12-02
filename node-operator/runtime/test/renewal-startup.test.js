@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('./private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -92,7 +93,7 @@ async function makeAuth(tier, owner, session, nodeId, issued) {
 
 for (const tier of ['Operator', 'Validator']) {
   test(`${tier} startup loads committed signing session`, async () => {
-    const dir = fs.mkdtempSync(
+    const dir = fixtureStorage.mkdtempSync(
       path.join(os.tmpdir(), 'crylo-startup-')
     );
 
@@ -124,19 +125,19 @@ for (const tier of ['Operator', 'Validator']) {
       const data = path.join(dir, 'data');
       const verification = path.join(data, 'verification');
 
-      fs.mkdirSync(pending, { mode: 0o700 });
-      fs.mkdirSync(verification, { recursive: true });
+      fixtureStorage.mkdirSync(pending, { mode: 0o700 });
+      fixtureStorage.mkdirSync(verification, { recursive: true });
 
       const activeAuth = path.join(dir, 'authorization.json');
       const activeKey = path.join(dir, 'active.key');
 
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         activeAuth,
         JSON.stringify(oldAuth),
         { mode: 0o600 }
       );
 
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         activeKey,
         oldSession.privateKey,
         { mode: 0o600 }
@@ -148,13 +149,13 @@ for (const tier of ['Operator', 'Validator']) {
       const pendingKey =
         path.join(pending, keyName);
 
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         pendingAuth,
         JSON.stringify(nextAuth),
         { mode: 0o600 }
       );
 
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         pendingKey,
         nextSession.privateKey,
         { mode: 0o600 }
@@ -163,7 +164,7 @@ for (const tier of ['Operator', 'Validator']) {
       const epochFile =
         path.join(verification, 'epoch-progress.json');
 
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         epochFile,
         JSON.stringify({
           completedWindows: 40,
@@ -176,7 +177,7 @@ for (const tier of ['Operator', 'Validator']) {
         'validator-reward-approval-deliveries.json'
       );
 
-      fs.writeFileSync(
+      fixtureStorage.writeFileSync(
         deliveryFile,
         JSON.stringify({
           schemaVersion: 1,

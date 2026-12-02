@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('./private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const { Wallet } = require('ethers');
@@ -22,7 +23,7 @@ const {
 } = require('../src/evidence/renewal-session-store');
 
 function scenario(tier) {
-  const dir = fs.mkdtempSync(
+  const dir = fixtureStorage.mkdtempSync(
     path.join(os.tmpdir(), 'crylo-handoff-')
   );
 
@@ -40,18 +41,18 @@ function scenario(tier) {
       : 'pending-validator-renewal'
   );
 
-  fs.mkdirSync(pending, { mode: 0o700 });
+  fixtureStorage.mkdirSync(pending, { mode: 0o700 });
 
   const oldAuth = path.join(dir, 'original-auth.json');
   const oldKey = path.join(dir, 'original-key');
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     oldAuth,
     JSON.stringify({ sessionAddress: old.address }),
     { mode: 0o600 }
   );
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     oldKey,
     old.privateKey,
     { mode: 0o600 }
@@ -65,7 +66,7 @@ function scenario(tier) {
 
   const keyPath = path.join(pending, key);
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     authPath,
     JSON.stringify({
       delegation: {
@@ -76,13 +77,13 @@ function scenario(tier) {
     { mode: 0o600 }
   );
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     keyPath,
     next.privateKey,
     { mode: 0o600 }
   );
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     path.join(pending, 'transition.json'),
     JSON.stringify({ renewedExpiresAt: expiresAt }),
     { mode: 0o600 }
@@ -91,7 +92,7 @@ function scenario(tier) {
   const history =
     path.join(dir, 'epoch-evidence.json');
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     history,
     JSON.stringify({
       window: 41,

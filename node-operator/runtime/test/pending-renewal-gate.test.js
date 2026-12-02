@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('./private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const { Wallet } = require('ethers');
@@ -40,7 +41,7 @@ async function makeAuth(owner, session, nodeId, issuedMs) {
 }
 
 test('renewal waits for boundary and finalized reports', async () => {
-  const dir = fs.mkdtempSync(
+  const dir = fixtureStorage.mkdtempSync(
     path.join(os.tmpdir(), 'crylo-handoff-gate-')
   );
 
@@ -68,10 +69,10 @@ test('renewal waits for boundary and finalized reports', async () => {
     const verification = path.join(dataDir, 'verification');
     const pending = path.join(dir, 'pending-renewal');
 
-    fs.mkdirSync(verification, { recursive: true });
-    fs.mkdirSync(pending, { mode: 0o700 });
+    fixtureStorage.mkdirSync(verification, { recursive: true });
+    fixtureStorage.mkdirSync(pending, { mode: 0o700 });
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(dir, 'operator.json'),
       JSON.stringify({
         tier: 'Operator',
@@ -82,7 +83,7 @@ test('renewal waits for boundary and finalized reports', async () => {
       })
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(dir, 'authorization.json'),
       JSON.stringify(previous)
     );
@@ -90,25 +91,25 @@ test('renewal waits for boundary and finalized reports', async () => {
     // A real active Operator session always has both
     // its signed authorization and matching private key.
     // The renewal gate now verifies this pairing.
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(dir, 'signing-key'),
       oldSession.privateKey + '\n',
       { mode: 0o600 }
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(pending, 'authorization.json'),
       JSON.stringify(renewed),
       { mode: 0o600 }
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(pending, 'signing-key'),
       newSession.privateKey + '\n',
       { mode: 0o600 }
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(pending, 'transition.json'),
       JSON.stringify({
         version: 1,
@@ -148,7 +149,7 @@ test('renewal waits for boundary and finalized reports', async () => {
       verification, 'operator-peer-windows.json'
     );
 
-    fs.writeFileSync(peerFile, JSON.stringify({
+    fixtureStorage.writeFileSync(peerFile, JSON.stringify({
       version: 2,
       peers: {
         test: {
@@ -171,7 +172,7 @@ test('renewal waits for boundary and finalized reports', async () => {
 
     assert.equal(chainChecks, 0);
 
-    fs.writeFileSync(peerFile, JSON.stringify({
+    fixtureStorage.writeFileSync(peerFile, JSON.stringify({
       version: 2,
       peers: {},
       finalized: [{ reportHash: 'preserved-report' }]

@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('../../node-operator/runtime/test/private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const { Wallet, Interface } = require('ethers');
@@ -35,7 +36,7 @@ const iface = new Interface([
 ]);
 
 async function fixture(tier) {
-  const directory = fs.mkdtempSync(
+  const directory = fixtureStorage.mkdtempSync(
     path.join(os.tmpdir(), 'crylo-activate-renew-')
   );
 
@@ -43,7 +44,7 @@ async function fixture(tier) {
   const oldSession = Wallet.createRandom();
   const nodeId = `${tier.toLowerCase()}-tx-test`;
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     path.join(directory, 'operator.json'),
     JSON.stringify({
       tier,
@@ -108,13 +109,13 @@ async function fixture(tier) {
     authorization = signed.authorization;
   }
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     authPath,
     JSON.stringify(authorization),
     { mode: 0o600 }
   );
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     keyPath,
     oldSession.privateKey,
     { mode: 0o600 }

@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('../../node-operator/runtime/test/private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -47,13 +48,13 @@ function digest(file) {
 }
 
 function writePrivate(file, contents) {
-  fs.writeFileSync(file, contents, {
+  fixtureStorage.writeFileSync(file, contents, {
     mode: 0o600
   });
 }
 
 async function createFixture(tier) {
-  const dir = fs.mkdtempSync(
+  const dir = fixtureStorage.mkdtempSync(
     path.join(os.tmpdir(), 'crylo-confirmed-renewal-')
   );
 
@@ -61,7 +62,7 @@ async function createFixture(tier) {
   const previous = Wallet.createRandom();
   const nodeId = `${tier.toLowerCase()}-confirmed-test`;
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     path.join(dir, 'operator.json'),
     JSON.stringify({
       tier,
@@ -147,7 +148,7 @@ async function createFixture(tier) {
     'epoch-progress.json'
   );
 
-  fs.writeFileSync(
+  fixtureStorage.writeFileSync(
     evidence,
     JSON.stringify({
       completedWindows: 40,
