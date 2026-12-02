@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  FROZEN_SOURCE: cb6aaba32a2e6cb95ce56cf09938dc5671dd1568
+  FROZEN_SOURCE: 9ecd9af24168143ff0b17c27825ee3227a3cc348
   CRYLO_NETWORK: testnet
 
 jobs:
@@ -37,7 +37,7 @@ jobs:
       - name: Check out exact validated application source
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: cb6aaba32a2e6cb95ce56cf09938dc5671dd1568
+          ref: 9ecd9af24168143ff0b17c27825ee3227a3cc348
           persist-credentials: false
       - name: Pin Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -51,13 +51,21 @@ jobs:
           test "$(node -p process.arch)" = "${{ matrix.arch }}"
           npm install --global --no-audit --no-fund --ignore-scripts npm@12.1.0
           npm ci --prefix node-operator/runtime --omit=dev --ignore-scripts
-      - name: Run complete runtime suite with canonical Mac temporary directory
+          npm ci --prefix electron --ignore-scripts --no-audit --no-fund
+      - name: Test complete Mac runtime with canonical temporary paths
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$(uname -s)" = Darwin ]; then
-            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
-            test "$TMPDIR" = "$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
-            echo "CANONICAL_MAC_TEST_TEMP_DIRECTORY: VERIFIED"
-          fi
+          export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          test "$TMPDIR" = "$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
           npm test --prefix node-operator/runtime
+      - name: Verify existing and shared Windows credential ACL enforcement
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
+          export TMP="$TEMP"
+          cd node-operator/runtime
+          node --test test/windows-private-acl.test.js test/signing-key-loader.test.js
