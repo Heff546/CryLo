@@ -1,4 +1,4 @@
-name: CryLo Testnet33 targeted cross-platform runtime diagnostics
+name: CryLo Testnet33 common-source full regression gate (no packaging)
 
 on:
   push:
@@ -12,16 +12,22 @@ permissions:
   contents: read
 
 env:
-  FROZEN_SOURCE: 9ecd9af24168143ff0b17c27825ee3227a3cc348
+  FROZEN_SOURCE: 643d22bac4cb2db7a18361d8e9442166e42a096e
   CRYLO_NETWORK: testnet
 
 jobs:
-  runtime:
-    name: Runtime regression — ${{ matrix.label }}
+  regression:
+    name: Full regression — ${{ matrix.label }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          - label: Linux x64
+            runner: ubuntu-22.04
+            arch: x64
+          - label: Linux ARM64
+            runner: ubuntu-22.04-arm
+            arch: arm64
           - label: macOS Intel
             runner: macos-15-intel
             arch: x64
@@ -32,18 +38,21 @@ jobs:
             runner: windows-2022
             arch: x64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
-      - name: Check out exact validated application source
+      - name: Configure consistent source checkout
+        shell: bash
+        run: git config --global core.autocrlf false
+      - name: Check out exact common application source
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: 9ecd9af24168143ff0b17c27825ee3227a3cc348
+          ref: 643d22bac4cb2db7a18361d8e9442166e42a096e
           persist-credentials: false
       - name: Pin Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.21.0
-      - name: Verify source and install locked runtime dependencies
+      - name: Verify source and install locked dependencies
         shell: bash
         run: |
           set -euo pipefail
@@ -52,20 +61,28 @@ jobs:
           npm install --global --no-audit --no-fund --ignore-scripts npm@12.1.0
           npm ci --prefix node-operator/runtime --omit=dev --ignore-scripts
           npm ci --prefix electron --ignore-scripts --no-audit --no-fund
-      - name: Test complete Mac runtime with canonical temporary paths
-        if: runner.os == 'macOS'
+      - name: Complete Electron regression suite
         shell: bash
         run: |
           set -euo pipefail
-          export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
-          test "$TMPDIR" = "$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          if [ "$RUNNER_OS" = macOS ]; then
+            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          elif [ "$RUNNER_OS" = Windows ]; then
+            export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
+            export TMP="$TEMP"
+          fi
+          cd electron
+          node --test test/*.test.js
+      - name: Complete Node Service regression suite
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FROZEN_SOURCE"
+          if [ "$RUNNER_OS" = macOS ]; then
+            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          elif [ "$RUNNER_OS" = Windows ]; then
+            export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
+            export TMP="$TEMP"
+          fi
           npm test --prefix node-operator/runtime
-      - name: Verify existing and shared Windows credential ACL enforcement
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
-          export TMP="$TEMP"
-          cd node-operator/runtime
-          node --test test/windows-private-acl.test.js test/signing-key-loader.test.js
