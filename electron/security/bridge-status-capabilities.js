@@ -3,6 +3,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
+const { assertWindowsPrivatePath, protectNewDirectory, writeNewPrivateFile }=require('./renewal-private-storage');
 const TOKEN=/^[a-f0-9]{64}$/i;
 const PAYMENT=/^[a-f0-9]{16}$/i;
 function statusFile(root) {
@@ -13,10 +14,11 @@ function readStatusCapabilities(root) {
   const file=statusFile(root);
   if (!fs.existsSync(file)) return {};
   const st=fs.lstatSync(file);
-  if (!st.isFile() || st.isSymbolicLink() || (st.mode & 0o077) !== 0 ||
+  if (!st.isFile() || st.isSymbolicLink() || (process.platform !== 'win32' && (st.mode & 0o077) !== 0) ||
       (typeof process.getuid === 'function' && st.uid !== process.getuid())) {
     throw new Error('Insecure private bridge capability storage');
   }
+  assertWindowsPrivatePath(file);
   const data=JSON.parse(fs.readFileSync(file,'utf8'));
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('Invalid bridge capability storage');
@@ -39,6 +41,26 @@ function rememberBridgeStatusCapability(root,paymentId,token) {
   const nonce=crypto.randomBytes(12).toString('hex');
   const temp=path.join(root,'.bridge-status-'+nonce+'.tmp');
   const buf=Buffer.from(JSON.stringify({...existing,[key]:token.toLowerCase()})+'\n');
+  if (process.platform === 'win32') {
+    // Keep the established wallet data path and token file format. Do not
+    // reset ACLs on the wallet directory or repair insecure existing tokens.
+    // Stage the secret inside a protected directory on the same volume.
+    const rootStat = fs.lstatSync(root);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink() ||
+        path.normalize(fs.realpathSync.native(root)).toLowerCase() !== path.normalize(root).toLowerCase()) {
+      throw new Error('Unsafe private bridge capability storage directory');
+    }
+    const staging=fs.mkdtempSync(path.join(root,'.bridge-capability-'));
+    try {
+      protectNewDirectory(staging);
+      const staged=path.join(staging,'capabilities.json');
+      writeNewPrivateFile(staged,buf);
+      if (fs.existsSync(file)) assertWindowsPrivatePath(file);
+      fs.renameSync(staged,file);
+      assertWindowsPrivatePath(file);
+    } finally { fs.rmSync(staging,{recursive:true,force:true}); }
+    return;
+  }
   const fd=fs.openSync(temp,'wx',0o600);
   try {
     fs.writeFileSync(fd,buf);
