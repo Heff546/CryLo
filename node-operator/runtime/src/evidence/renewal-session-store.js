@@ -237,7 +237,7 @@ function prepareSessionSelection({
           fs.chmodSync(target, 0o600);
         }
 
-        const fd = fs.openSync(target, 'r');
+        const fd = fs.openSync(target, IS_WIN ? 'r+' : 'r');
 
         try {
           fs.fsyncSync(fd);
@@ -361,7 +361,7 @@ function commitSessionSelection({
       fs.writeFileSync(temp, JSON.stringify(record, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
     }
 
-    const fd = fs.openSync(temp, 'r');
+    const fd = fs.openSync(temp, IS_WIN ? 'r+' : 'r');
 
     try {
       fs.fsyncSync(fd);

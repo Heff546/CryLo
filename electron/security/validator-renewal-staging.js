@@ -209,7 +209,7 @@ function writeProtected(file, value) {
   writeNewPrivateFile(file, value);
   if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
 
-  const fd = fs.openSync(file, 'r');
+  const fd = fs.openSync(file, process.platform === 'win32' ? 'r+' : 'r');
 
   try {
     fs.fsyncSync(fd);

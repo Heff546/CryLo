@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fixtureStorage = require('./private-renewal-fixture');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -64,7 +65,7 @@ async function authorization(owner, session, nodeId, issued) {
 
 test('Validator renewal preserves pending approvals and epoch evidence',
 async () => {
-  const dir = fs.mkdtempSync(
+  const dir = fixtureStorage.mkdtempSync(
     path.join(os.tmpdir(), 'crylo-validator-renewal-')
   );
 
@@ -87,8 +88,8 @@ async () => {
       dir, 'data', 'verification'
     );
 
-    fs.mkdirSync(pending, { mode: 0o700 });
-    fs.mkdirSync(data, { recursive: true });
+    fixtureStorage.mkdirSync(pending, { mode: 0o700 });
+    fixtureStorage.mkdirSync(data, { recursive: true });
 
     const activeAuth = path.join(
       dir, 'validator-authorization.json'
@@ -106,7 +107,7 @@ async () => {
       data, 'validator-consensus-state.json'
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(dir, 'operator.json'),
       JSON.stringify({
         tier: 'Validator',
@@ -116,7 +117,7 @@ async () => {
       })
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       activeAuth,
       JSON.stringify(await authorization(
         owner, oldSession, nodeId, NOW - 24 * 3600000
@@ -124,7 +125,7 @@ async () => {
       { mode: 0o600 }
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       activeKey,
       oldSession.privateKey,
       { mode: 0o600 }
@@ -134,19 +135,19 @@ async () => {
       owner, newSession, nodeId, NOW
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(pending, 'authorization.json'),
       JSON.stringify(renewed),
       { mode: 0o600 }
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(pending, 'session.key'),
       newSession.privateKey,
       { mode: 0o600 }
     );
 
-    fs.writeFileSync(
+    fixtureStorage.writeFileSync(
       path.join(pending, 'transition.json'),
       JSON.stringify({
         version: 1,
@@ -164,11 +165,11 @@ async () => {
       { mode: 0o600 }
     );
 
-    fs.writeFileSync(deliveries,
+    fixtureStorage.writeFileSync(deliveries,
       '{"schemaVersion":1,"deliveries":{"pending":"preserved"}}'
     );
 
-    fs.writeFileSync(consensus,
+    fixtureStorage.writeFileSync(consensus,
       '{"completedWindows":40,"approvedWindows":40}'
     );
 
