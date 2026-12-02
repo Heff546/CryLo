@@ -64,3 +64,96 @@ assert.equal(profile.bridgeManagerAddress.toLowerCase(),'0x625b2dc4f7f43be42715d
 assert.equal(profile.bridgeApiUrl,'');
 console.log('CANONICAL_5546_INTEGRATION: PASS');
 console.log('PACKAGED_ELECTRON_SOURCE_IDENTITY: PASS');
+
+// Testnet33 complete production source inventory.
+{
+  const { execFileSync } = await import('node:child_process');
+
+  function tracked(paths) {
+    return execFileSync('git', [
+      '-C', sourceRoot,
+      'ls-files', '-z', '--', ...paths
+    ]).toString('utf8').split('\0').filter(Boolean);
+  }
+
+  const electronFiles = tracked([
+    'electron/main.js',
+    'electron/preload.js',
+    'electron/security',
+    'electron/src',
+    'electron/assets'
+  ]);
+
+  for (const file of electronFiles) {
+    const relative = file.slice('electron/'.length);
+
+    assert.deepEqual(
+      readAsarFile(relative),
+      fs.readFileSync(path.join(sourceRoot, file)),
+      'Electron production mismatch: ' + relative
+    );
+
+    console.log('COMPLETE_ELECTRON_PARITY:', relative);
+  }
+
+  const resources = path.dirname(archive);
+
+  function verifyResources(prefix, destination, files) {
+    for (const file of files) {
+      const relative = file.slice(prefix.length + 1);
+
+      assert.deepEqual(
+        fs.readFileSync(
+          path.join(resources, destination, relative)
+        ),
+        fs.readFileSync(path.join(sourceRoot, file)),
+        'Packaged resource mismatch: ' + file
+      );
+
+      console.log('COMPLETE_RESOURCE_PARITY:', file);
+    }
+  }
+
+  const runtime = 'node-operator/runtime';
+
+  const runtimeFiles = tracked([
+    runtime + '/package.json',
+    runtime + '/package-lock.json',
+    runtime + '/src',
+    runtime + '/abis'
+  ]);
+
+  verifyResources(
+    runtime, 'operator-runtime', runtimeFiles
+  );
+
+  const protocol = 'node-operator/protocol';
+
+  const protocolFiles = tracked([
+    protocol + '/package.json',
+    protocol + '/package-lock.json',
+    protocol + '/schemas',
+    protocol + '/validation',
+    protocol + '/test-vectors',
+    protocol + '/examples'
+  ]);
+
+  verifyResources(
+    protocol, 'protocol', protocolFiles
+  );
+
+  const runtimePackage = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        resources, 'operator-runtime', 'package.json'
+      ), 'utf8'
+    )
+  );
+
+  assert.equal(runtimePackage.version, '2.0.4');
+
+  console.log('COMPLETE_ELECTRON_FILES:', electronFiles.length);
+  console.log('COMPLETE_RUNTIME_FILES:', runtimeFiles.length);
+  console.log('COMPLETE_PROTOCOL_FILES:', protocolFiles.length);
+  console.log('COMPLETE_PRODUCTION_SOURCE_PARITY: PASS');
+}
