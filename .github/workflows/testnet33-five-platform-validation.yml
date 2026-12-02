@@ -13,7 +13,7 @@ permissions:
   actions: read
 
 env:
-  FROZEN_SOURCE: e5b0269d9e475ec6bd83762bb515fcfb64bf0896
+  FROZEN_SOURCE: cb6aaba32a2e6cb95ce56cf09938dc5671dd1568
   ORIGINAL_NATIVE: e2b37014d7b31d100003b28e2e2b9df76cbe1ffe
   CRYLO_NETWORK: testnet
   CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -36,7 +36,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           path: source
-          ref: e5b0269d9e475ec6bd83762bb515fcfb64bf0896
+          ref: cb6aaba32a2e6cb95ce56cf09938dc5671dd1568
           persist-credentials: false
       - name: Pin Node 24.21.0
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -163,7 +163,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           path: source
-          ref: e5b0269d9e475ec6bd83762bb515fcfb64bf0896
+          ref: cb6aaba32a2e6cb95ce56cf09938dc5671dd1568
           persist-credentials: false
       - name: Pin Node 24.21.0
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -276,7 +276,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           path: source
-          ref: e5b0269d9e475ec6bd83762bb515fcfb64bf0896
+          ref: cb6aaba32a2e6cb95ce56cf09938dc5671dd1568
           persist-credentials: false
       - name: Pin Node 24.21.0
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -403,7 +403,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           path: source
-          ref: e5b0269d9e475ec6bd83762bb515fcfb64bf0896
+          ref: cb6aaba32a2e6cb95ce56cf09938dc5671dd1568
           persist-credentials: false
       - name: Pin Node 24.21.0
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

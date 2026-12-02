@@ -87,6 +87,15 @@ console.log('PACKAGED_ELECTRON_SOURCE_IDENTITY: PASS');
   for (const file of electronFiles) {
     const relative = file.slice('electron/'.length);
 
+    // electron-builder places this explicitly declared extraResource outside
+    // app.asar on macOS. Verify its actual shipped location, never omit it.
+    if (platform === 'mac' && relative === 'security/macos-update-client.js') {
+      assert.deepEqual(fs.readFileSync(path.join(path.dirname(archive), 'macos-update', 'macos-update-client.js')),
+        fs.readFileSync(path.join(sourceRoot, file)), 'Packaged macOS updater mismatch');
+      console.log('COMPLETE_MAC_UPDATER_PARITY:', file);
+      continue;
+    }
+
     assert.deepEqual(
       readAsarFile(relative),
       fs.readFileSync(path.join(sourceRoot, file)),
@@ -97,6 +106,22 @@ console.log('PACKAGED_ELECTRON_SOURCE_IDENTITY: PASS');
   }
 
   const resources = path.dirname(archive);
+
+  if (platform === 'mac') {
+    const macTrustInputs = [
+      'scripts/release/macos-package-trust.js',
+      'scripts/release/macos-unsigned-update-stage.js',
+      'scripts/release/keys/crylo-testnet-release-ed25519-public.pem',
+      'electron/security/macos-update-client.js',
+      'scripts/release/macos-installed-update.js',
+      'scripts/release/macos-installed-release-state.js'
+    ];
+    for (const file of macTrustInputs) {
+      assert.deepEqual(fs.readFileSync(path.join(resources, 'macos-update', path.basename(file))),
+        fs.readFileSync(path.join(sourceRoot, file)), 'Packaged macOS trust resource mismatch: ' + file);
+      console.log('COMPLETE_MAC_TRUST_PARITY:', file);
+    }
+  }
 
   function verifyResources(prefix, destination, files) {
     for (const file of files) {
