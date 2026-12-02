@@ -1,5 +1,7 @@
 'use strict';
 
+const { assertWindowsPrivatePath } = require('./windows-private-acl');
+
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { getAddress, verifyMessage } = require('ethers');
@@ -41,9 +43,14 @@ async function evaluatePendingRenewal({
   if (
     !pendingStat.isDirectory() ||
     pendingStat.isSymbolicLink() ||
-    (pendingStat.mode & 0o077) !== 0
+    (process.platform !== 'win32' && (pendingStat.mode & 0o077) !== 0)
   ) {
     throw new Error('Unsafe pending renewal directory');
+  }
+
+  if (process.platform === 'win32') {
+    assertWindowsPrivatePath(dir, true);
+    assertWindowsPrivatePath(pending, true);
   }
 
   const config = JSON.parse(
@@ -83,12 +90,13 @@ async function evaluatePendingRenewal({
     if (
       !stat.isFile() ||
       stat.isSymbolicLink() ||
-      (stat.mode & 0o077) !== 0 ||
+      (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) ||
       (typeof process.getuid === 'function' &&
        stat.uid !== process.getuid())
     ) {
       throw new Error('Unsafe pending renewal file');
     }
+    if (process.platform === 'win32') assertWindowsPrivatePath(path.join(pending, name));
   }
 
   const transition = JSON.parse(
@@ -107,6 +115,10 @@ async function evaluatePendingRenewal({
       path.join(dir, 'signing-key')
   });
 
+  if (process.platform === 'win32') {
+    assertWindowsPrivatePath(path.dirname(current.authorizationPath), true);
+    assertWindowsPrivatePath(current.authorizationPath);
+  }
   const oldAuth = JSON.parse(
     await fs.readFile(
       current.authorizationPath,

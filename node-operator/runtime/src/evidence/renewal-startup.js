@@ -31,11 +31,6 @@ function selectStartupSessions({
         path.join(root, 'signing-key')
     });
 
-    if (process.platform === 'win32' && selected.selected) {
-      throw new Error(
-        'Windows renewal recovery requires verified ACL enforcement'
-      );
-    }
 
     return Object.freeze({
       operator: selected.selected ? selected : null,
@@ -58,11 +53,6 @@ function selectStartupSessions({
       path.join(root, 'validator-session.key')
   });
 
-  if (process.platform === 'win32' && selected.selected) {
-    throw new Error(
-      'Windows renewal recovery requires verified ACL enforcement'
-    );
-  }
 
   if (selected.selected) {
     validatorEnv

@@ -1,5 +1,7 @@
 'use strict';
 
+const { assertWindowsPrivatePath, protectNewDirectory, writeNewPrivateFile } = require('./renewal-private-storage');
+
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -17,6 +19,7 @@ const AUTH_MS = 72 * 60 * 60 * 1000;
 const WINDOW_MS = 20 * 60 * 1000;
 
 function securePath(file, isDirectory = false) {
+  assertWindowsPrivatePath(file, isDirectory);
   const stat = fs.lstatSync(file);
 
   if (
@@ -44,6 +47,8 @@ function syncDirectory(directory) {
 }
 
 function readCredentials(authPath, keyPath) {
+  assertWindowsPrivatePath(path.dirname(authPath), true);
+  assertWindowsPrivatePath(path.dirname(keyPath), true);
   securePath(authPath);
   securePath(keyPath);
 
@@ -201,12 +206,8 @@ function currentCredentialPaths(
 }
 
 function writeProtected(file, value) {
-  fs.writeFileSync(file, value, {
-    mode: 0o600,
-    flag: 'wx'
-  });
-
-  fs.chmodSync(file, 0o600);
+  writeNewPrivateFile(file, value);
+  if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
 
   const fd = fs.openSync(file, 'r');
 
@@ -229,12 +230,6 @@ function stageValidatorRenewal({
   sessionPrivateKey,
   nowMs = Date.now()
 }) {
-  if (process.platform === 'win32') {
-    throw new Error(
-      'Windows Validator renewal staging requires verified ACL enforcement'
-    );
-  }
-
   if (
     !Number.isSafeInteger(nowMs) ||
     nowMs < 0
@@ -341,7 +336,7 @@ function stageValidatorRenewal({
       path.join(root, '.validator-renewal-')
     );
 
-    fs.chmodSync(temp, 0o700);
+    protectNewDirectory(temp);
 
     const transition = {
       version: 1,

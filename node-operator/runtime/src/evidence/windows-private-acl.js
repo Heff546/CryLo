@@ -114,4 +114,24 @@ function assertWindowsPrivatePath(target, directory = false) {
   enforce(target, directory, false);
 }
 
-module.exports = Object.freeze({ protectWindowsPrivatePath, assertWindowsPrivatePath });
+// Only create new files here; do not repair an untrusted existing credential.
+function writeNewWindowsPrivateFile(target, value) {
+  assertWindowsPrivatePath(path.dirname(target), true);
+  fs.closeSync(fs.openSync(target, 'wx'));
+  try {
+    protectWindowsPrivatePath(target);
+    const fd = fs.openSync(target, 'r+');
+    try {
+      fs.writeFileSync(fd, value);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    assertWindowsPrivatePath(target);
+  } catch (error) {
+    fs.rmSync(target, { force: true });
+    throw error;
+  }
+}
+
+module.exports = Object.freeze({
+  protectWindowsPrivatePath, assertWindowsPrivatePath, writeNewWindowsPrivateFile
+});

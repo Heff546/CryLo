@@ -1,5 +1,8 @@
 'use strict';
 
+const { assertWindowsPrivatePath, protectWindowsPrivatePath, writeNewWindowsPrivateFile } = require('./windows-private-acl');
+const IS_WIN = process.platform === 'win32';
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { getAddress, Wallet } = require('ethers');
@@ -28,6 +31,7 @@ function definition(tier) {
 }
 
 function requireSafePath(file, directory = false) {
+  if (IS_WIN) assertWindowsPrivatePath(file, directory);
   const stat = fs.lstatSync(file);
 
   if (
@@ -114,6 +118,7 @@ function resolveSelectedSession({
     });
   }
 
+  if (IS_WIN) requireSafePath(root, true);
   requireSafePath(marker);
 
   const record = JSON.parse(
@@ -156,13 +161,7 @@ function prepareSessionSelection({
   const type = definition(tier);
   const root = path.resolve(directory);
 
-  if (
-    process.platform === 'win32'
-  ) {
-    throw new Error(
-      'Windows renewal promotion requires verified ACL enforcement'
-    );
-  }
+  if (IS_WIN) requireSafePath(root, true);
 
   if (
     ready?.status !== 'READY' ||
@@ -204,12 +203,15 @@ function prepareSessionSelection({
     root, 'renewal-sessions'
   );
 
-  fs.mkdirSync(sessionsRoot, {
-    recursive: true,
-    mode: 0o700
-  });
-
-  fs.chmodSync(sessionsRoot, 0o700);
+  if (IS_WIN) {
+    if (!fs.existsSync(sessionsRoot)) {
+      fs.mkdirSync(sessionsRoot, { mode: 0o700 });
+      protectWindowsPrivatePath(sessionsRoot, true);
+    }
+  } else {
+    fs.mkdirSync(sessionsRoot, { recursive: true, mode: 0o700 });
+    fs.chmodSync(sessionsRoot, 0o700);
+  }
   requireSafePath(sessionsRoot, true);
 
   if (!fs.existsSync(selected.sessionDirectory)) {
@@ -218,7 +220,8 @@ function prepareSessionSelection({
     );
 
     try {
-      fs.chmodSync(temp, 0o700);
+      if (IS_WIN) protectWindowsPrivatePath(temp, true);
+      else fs.chmodSync(temp, 0o700);
 
       for (const [source, name] of [
         [sourceAuth, 'authorization.json'],
@@ -226,13 +229,13 @@ function prepareSessionSelection({
       ]) {
         const target = path.join(temp, name);
 
-        fs.copyFileSync(
-          source,
-          target,
-          fs.constants.COPYFILE_EXCL
-        );
-
-        fs.chmodSync(target, 0o600);
+        if (IS_WIN) {
+          requireSafePath(source);
+          writeNewWindowsPrivateFile(target, fs.readFileSync(source));
+        } else {
+          fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+          fs.chmodSync(target, 0o600);
+        }
 
         const fd = fs.openSync(target, 'r');
 
@@ -309,6 +312,11 @@ function commitSessionSelection({
   }
 
   const pending = path.join(root, type.pending);
+  if (IS_WIN) {
+    requireSafePath(root, true);
+    requireSafePath(pending, true);
+    requireSafePath(prepared.sessionDirectory, true);
+  }
 
   for (const [name, target] of [
     ['authorization.json', prepared.authorizationPath],
@@ -345,11 +353,13 @@ function commitSessionSelection({
   );
 
   try {
-    fs.writeFileSync(
-      temp,
-      JSON.stringify(record, null, 2) + '\n',
-      { mode: 0o600, flag: 'wx' }
-    );
+    if (IS_WIN) {
+      requireSafePath(root, true);
+      if (fs.existsSync(marker)) requireSafePath(marker);
+      writeNewWindowsPrivateFile(temp, JSON.stringify(record, null, 2) + '\n');
+    } else {
+      fs.writeFileSync(temp, JSON.stringify(record, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    }
 
     const fd = fs.openSync(temp, 'r');
 
@@ -389,11 +399,7 @@ function clearCommittedPendingRenewal({
     return false;
   }
 
-  if (process.platform === 'win32') {
-    throw new Error(
-      'Windows renewal cleanup requires verified ACL enforcement'
-    );
-  }
+  if (IS_WIN) requireSafePath(root, true);
 
   const selected = resolveSelectedSession({
     directory: root,
@@ -499,6 +505,8 @@ function clearCommittedPendingRenewal({
       'Renewal cleanup destination already exists'
     );
   }
+
+  if (IS_WIN) requireSafePath(path.join(root, 'renewal-sessions'), true);
 
   // Remove the pending name atomically only after the
   // committed session has been fully verified.

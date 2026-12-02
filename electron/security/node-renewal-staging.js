@@ -1,5 +1,7 @@
 'use strict';
 
+const { assertWindowsPrivatePath, protectNewDirectory, writeNewPrivateFile } = require('./renewal-private-storage');
+
 const fs = require('node:fs');
 const path = require('node:path');
 const {
@@ -77,6 +79,7 @@ function stageNodeRenewal({
 }) {
   const owner = getAddress(walletAddress);
   const dir = path.resolve(directory);
+  assertWindowsPrivatePath(dir, true);
 
   const config = JSON.parse(
     fs.readFileSync(path.join(dir, 'operator.json'), 'utf8')
@@ -105,6 +108,7 @@ function stageNodeRenewal({
     path.join(dir, 'active-operator-session.json');
 
   if (fs.existsSync(markerPath)) {
+    assertWindowsPrivatePath(markerPath);
     const markerStat = fs.lstatSync(markerPath);
 
     if (
@@ -159,6 +163,7 @@ function stageNodeRenewal({
       [currentAuthPath, false],
       [currentKeyPath, false]
     ]) {
+      assertWindowsPrivatePath(file, isDirectory);
       const stat = fs.lstatSync(file);
 
       if (
@@ -178,6 +183,9 @@ function stageNodeRenewal({
     }
   }
 
+  assertWindowsPrivatePath(path.dirname(currentKeyPath), true);
+  assertWindowsPrivatePath(currentAuthPath);
+  assertWindowsPrivatePath(currentKeyPath);
   const currentAuthorization = JSON.parse(
     fs.readFileSync(currentAuthPath, 'utf8')
   );
@@ -249,21 +257,17 @@ function stageNodeRenewal({
   );
 
   try {
-    fs.chmodSync(temporary, 0o700);
+    protectNewDirectory(temporary);
 
-    fs.writeFileSync(
-      path.join(temporary, 'signing-key'),
-      signingKey.trim() + '\n',
-      { mode: 0o600, flag: 'wx' }
+    writeNewPrivateFile(
+      path.join(temporary, 'signing-key'), signingKey.trim() + '\n'
     );
 
-    fs.writeFileSync(
-      path.join(temporary, 'authorization.json'),
-      JSON.stringify(authorization, null, 2) + '\n',
-      { mode: 0o600, flag: 'wx' }
+    writeNewPrivateFile(
+      path.join(temporary, 'authorization.json'), JSON.stringify(authorization, null, 2) + '\n'
     );
 
-    fs.writeFileSync(
+    writeNewPrivateFile(
       path.join(temporary, 'transition.json'),
       JSON.stringify({
         version: 1,
@@ -276,8 +280,7 @@ function stageNodeRenewal({
           new Date(current.expires).toISOString(),
         renewedExpiresAt:
           new Date(renewed.expires).toISOString()
-      }, null, 2) + '\n',
-      { mode: 0o600, flag: 'wx' }
+      }, null, 2) + '\n'
     );
 
     // Publish the complete pending bundle atomically.

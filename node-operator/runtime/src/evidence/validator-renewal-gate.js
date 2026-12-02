@@ -1,5 +1,7 @@
 'use strict';
 
+const { assertWindowsPrivatePath } = require('./windows-private-acl');
+
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { Wallet, getAddress } = require('ethers');
@@ -29,6 +31,10 @@ async function readProtectedFile(file) {
     throw new Error('Unsafe Validator credential file');
   }
 
+  if (process.platform === 'win32') {
+    assertWindowsPrivatePath(path.dirname(file), true);
+    assertWindowsPrivatePath(file);
+  }
   return fs.readFile(file, 'utf8');
 }
 
@@ -94,6 +100,10 @@ async function evaluateValidatorRenewal({
     throw new Error('Unsafe Validator renewal directory');
   }
 
+  if (process.platform === 'win32') {
+    assertWindowsPrivatePath(path.resolve(directory), true);
+    assertWindowsPrivatePath(pending, true);
+  }
   const current = resolveSelectedSession({
     directory,
     tier: 'Validator',

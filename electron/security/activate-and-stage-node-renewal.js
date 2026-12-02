@@ -1,5 +1,7 @@
 'use strict';
 
+const { assertWindowsPrivatePath } = require('./renewal-private-storage');
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { ethers } = require('ethers');
@@ -77,12 +79,6 @@ async function activateAndStageNodeRenewal({
   activationContract,
   clock = Date.now
 }) {
-  if (process.platform === 'win32') {
-    throw new Error(
-      'Windows renewal requires verified credential ACL enforcement'
-    );
-  }
-
   if (
     !provider ||
     !signer ||
@@ -103,6 +99,7 @@ async function activateAndStageNodeRenewal({
   }
 
   const root = path.resolve(directory);
+  assertWindowsPrivatePath(root, true);
   const owner = ethers.getAddress(
     await signer.getAddress()
   );
@@ -172,6 +169,10 @@ async function activateAndStageNodeRenewal({
   // a transaction unless current credentials exist.
   assertProtectedFile(authPath);
   assertProtectedFile(keyPath);
+  assertWindowsPrivatePath(path.dirname(authPath), true);
+  assertWindowsPrivatePath(path.dirname(keyPath), true);
+  assertWindowsPrivatePath(authPath);
+  assertWindowsPrivatePath(keyPath);
 
   if (tier === 'Validator') {
     if (!finalizationContract) {
