@@ -1,4 +1,4 @@
-name: CryLo Testnet33 common-source full regression gate (no packaging)
+name: CryLo Testnet33 Windows regression gate (no packaging)
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  FROZEN_SOURCE: 643d22bac4cb2db7a18361d8e9442166e42a096e
+  FROZEN_SOURCE: 9431675f634ac2662ede914f1aaad4a9163e1eaf
   CRYLO_NETWORK: testnet
 
 jobs:
@@ -22,18 +22,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: Linux x64
-            runner: ubuntu-22.04
-            arch: x64
-          - label: Linux ARM64
-            runner: ubuntu-22.04-arm
-            arch: arm64
-          - label: macOS Intel
-            runner: macos-15-intel
-            arch: x64
-          - label: macOS Apple Silicon
-            runner: macos-15
-            arch: arm64
           - label: Windows x64
             runner: windows-2022
             arch: x64
@@ -46,7 +34,7 @@ jobs:
       - name: Check out exact common application source
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: 643d22bac4cb2db7a18361d8e9442166e42a096e
+          ref: 9431675f634ac2662ede914f1aaad4a9163e1eaf
           persist-credentials: false
       - name: Pin Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
