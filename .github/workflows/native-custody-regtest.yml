@@ -1,0 +1,36 @@
+name: Native custody regtest validation
+on:
+  push:
+    branches:
+      - security/native-custody-regtest-20261204
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-custody:
+    if: github.ref == 'refs/heads/security/native-custody-regtest-20261204'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          set-safe-directory: false
+      - name: Install native build and isolated test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libboost-all-dev libssl-dev libzmq3-dev libunbound-dev libsodium-dev libunwind-dev liblzma-dev libreadline-dev libexpat1-dev libpgm-dev libnorm-dev libminiupnpc-dev libhidapi-dev libusb-1.0-0-dev libudev-dev libncurses-dev libuv1-dev libprotobuf-dev protobuf-compiler python3-requests iproute2 libgtest-dev
+      - name: Verify harness syntax and network isolation availability
+        run: |
+          python3 -m py_compile tests/functional_tests/native_custody_regtest.py
+          bash -n tests/functional_tests/run_native_custody_regtest.sh
+          unshare --user --map-root-user --net -- ip -o link show
+      - name: Build exact native candidate (no release)
+        run: |
+          git rev-parse HEAD
+          cmake -S . -B "$RUNNER_TEMP/crylo-custody-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_DOCUMENTATION=OFF -DBUILD_DEBUG_UTILITIES=OFF -DUSE_DEVICE_TREZOR=OFF -DBUILD_GUI_DEPS=OFF -DSTATIC=OFF -DUSE_LTO=OFF
+          cmake --build "$RUNNER_TEMP/crylo-custody-build" --target daemon wallet_rpc_server --parallel 2
+          sha256sum "$RUNNER_TEMP/crylo-custody-build/bin/CryLo-daemon" "$RUNNER_TEMP/crylo-custody-build/bin/CryLo-wallet-rpc"
+      - name: Execute native synthetic threshold test
+        run: |
+          bash tests/functional_tests/run_native_custody_regtest.sh "$RUNNER_TEMP/crylo-custody-build/bin"

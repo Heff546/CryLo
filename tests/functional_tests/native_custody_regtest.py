@@ -47,6 +47,14 @@ def main():
     daemon = (a.bin_dir / "CryLo-daemon").resolve(strict=True)
     wallet = (a.bin_dir / "CryLo-wallet-rpc").resolve(strict=True)
     processes = []
+    allocated = set()
+    def port_once():
+        for _ in range(100):
+            port = free_port()
+            if port not in allocated:
+                allocated.add(port)
+                return port
+        raise RuntimeError('Cannot allocate distinct local ports')
     with tempfile.TemporaryDirectory(prefix="crylo-custody-regtest-") as tmp:
         root=Path(tmp)
         def start(binary, args, name):
@@ -62,7 +70,7 @@ def main():
                 except (requests.RequestException, RpcError): time.sleep(1)
             raise RuntimeError("Native readiness timeout")
         try:
-            dp, pp, zp = free_port(), free_port(), free_port()
+            dp, pp, zp = port_once(), port_once(), port_once()
             require(len({dp,pp,zp})==3,"Port collision")
             d=start(daemon,["--regtest","--offline","--fixed-difficulty","10","--no-igd",
                  "--p2p-bind-ip","127.0.0.1","--p2p-bind-port",str(pp),"--rpc-bind-ip","127.0.0.1",
@@ -75,7 +83,7 @@ def main():
             print("OFFLINE_FRESH_REGTEST: PASS",flush=True)
             wallets=[]
             for i in range(6):
-                port=free_port()
+                port=port_once()
                 folder=root/("wallet-%d"%i);folder.mkdir(mode=0o700)
                 password=secrets.token_hex(24)
                 auth=HTTPDigestAuth("custodytest",password)
@@ -107,7 +115,7 @@ def main():
                 require(r.get("status")=="OK","Regtest mining failed")
             # Mine enough synthetic outputs and maturity depth for CryLo's longer unlock window.
             mine(addresses[0],40)
-            mine(recipient,320)
+            for _ in range(8): mine(recipient,40)
             for w in participants: w("refresh")
             exported=[w("export_multisig_info")["info"] for w in participants]
             for w in participants: w("import_multisig_info",{"info":exported})
