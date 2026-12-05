@@ -62,13 +62,14 @@ def main():
                 child=subprocess.Popen([str(binary), *args], cwd=root, stdout=log, stderr=subprocess.STDOUT,
                                        env={**os.environ,"HOME":str(root),"XDG_CONFIG_HOME":str(root/"config")})
             processes.append(child)
+            child.test_name = name
             return child
         def wait(child, call):
             for _ in range(120):
-                require(child.poll() is None,"Native process exited before readiness")
+                require(child.poll() is None, "%s exited before readiness (code %s)" % (child.test_name, child.returncode))
                 try: return call()
                 except (requests.RequestException, RpcError): time.sleep(1)
-            raise RuntimeError("Native readiness timeout")
+            raise RuntimeError("%s readiness timeout" % child.test_name)
         try:
             dp, pp, zp = port_once(), port_once(), port_once()
             require(len({dp,pp,zp})==3,"Port collision")
@@ -76,10 +77,23 @@ def main():
                  "--p2p-bind-ip","127.0.0.1","--p2p-bind-port",str(pp),"--rpc-bind-ip","127.0.0.1",
                  "--rpc-bind-port",str(dp),"--zmq-rpc-bind-ip","127.0.0.1","--zmq-rpc-bind-port",str(zp),
                  "--rpc-ssl","disabled","--disable-dns-checkpoints","--check-updates","disabled",
-                 "--non-interactive","--data-dir",str(root/"chain")],"daemon")
-            info=wait(d,lambda:rpc(dp,"get_info"))
-            require(info.get("nettype")=="fakechain" and info.get("offline") is True,"Not offline regtest")
-            require(info.get("height")==1,"Fresh chain required")
+                 "--non-interactive","--data-dir",str(root/"chain"),
+                 "--log-file",str(root/"daemon-native.log")],"daemon")
+            try:
+                info=wait(d,lambda:rpc(dp,"get_info"))
+                require(info.get("nettype")=="fakechain" and info.get("offline") is True,"Not offline regtest")
+                require(info.get("height")==1,"Fresh chain required")
+            except Exception:
+                # Only daemon startup diagnostics, before any synthetic wallets
+                # or RPC passwords exist. Never print wallet logs or txsets.
+                for name in ("daemon.log","daemon-native.log"):
+                    log=root/name
+                    if log.is_file():
+                        with log.open("rb") as stream:
+                            stream.seek(max(0,log.stat().st_size-16000))
+                            print("DAEMON_STARTUP_DIAGNOSTIC "+name,flush=True)
+                            print(stream.read().decode("utf-8",errors="replace"),flush=True)
+                raise
             print("OFFLINE_FRESH_REGTEST: PASS",flush=True)
             wallets=[]
             for i in range(6):
