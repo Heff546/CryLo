@@ -60,7 +60,7 @@ def main():
         def start(binary, args, name):
             with (root / (name+".log")).open("wb") as log:
                 child=subprocess.Popen([str(binary), *args], cwd=root, stdout=log, stderr=subprocess.STDOUT,
-                                       env={**os.environ,"HOME":str(root),"XDG_CONFIG_HOME":str(root/"config")})
+                                       env={**{k:v for k,v in os.environ.items() if k not in ("MONERO_RANDOMX_FULL_MEM","SEEDHASH_EPOCH_BLOCKS","SEEDHASH_EPOCH_LAG","RPC_LOGIN")},"HOME":str(root),"XDG_CONFIG_HOME":str(root/"config"),"MONERO_RANDOMX_UMASK":"5"})
             processes.append(child)
             child.test_name = name
             return child
@@ -78,7 +78,7 @@ def main():
                  "--rpc-bind-port",str(dp),"--zmq-rpc-bind-ip","127.0.0.1","--zmq-rpc-bind-port",str(zp),
                  "--rpc-ssl","disabled","--disable-dns-checkpoints","--check-updates","disabled",
                  "--non-interactive","--data-dir",str(root/"chain"),
-                 "--log-file",str(root/"daemon-native.log")],"daemon")
+                 "--log-file",str(root/"daemon-native.log"),"--log-level","*:WARNING,global:INFO,verify:DEBUG,blockchain:DEBUG,cn:INFO,stacktrace:WARNING"],"daemon")
             try:
                 info=wait(d,lambda:rpc(dp,"get_info"))
                 require(info.get("nettype")=="fakechain" and info.get("offline") is True,"Not offline regtest")
