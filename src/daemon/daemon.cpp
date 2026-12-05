@@ -193,30 +193,22 @@ bool t_daemon::run(bool interactive)
 
   try
   {
-    // The isolated native custody harness has no terminal. Keep the existing
-    // interactive and non-regtest behavior unchanged on this review branch.
-    const bool headless_regtest = !interactive &&
-      mp_internals->core.get().get_nettype() == cryptonote::FAKECHAIN;
-    std::thread tui_thread;
-    if (!headless_regtest)
-    {
-      // CryLo Chain: Play Datasette animation (uses raw ANSI on stderr)
-      crylotui::play_datasette_animation();
-  
-      // Start TUI in background thread (uses /dev/tty directly)
-      tui_thread = std::thread([&stop]() {
-        crylotui::run_tui(stop);
-      });
-  
-      // Let ncurses initialize on /dev/tty
-      usleep(300000);
-  
-      // Redirect stdout+stderr to /dev/null (ncurses uses /dev/tty now)
-      int devnull = open("/dev/null", O_WRONLY);
-      dup2(devnull, STDOUT_FILENO);
-      dup2(devnull, STDERR_FILENO);
-      close(devnull);
-    }
+    // CryLo Chain: Play Datasette animation (uses raw ANSI on stderr)
+    crylotui::play_datasette_animation();
+
+    // Start TUI in background thread (uses /dev/tty directly)
+    std::thread tui_thread([&stop]() {
+      crylotui::run_tui(stop);
+    });
+
+    // Let ncurses initialize on /dev/tty
+    usleep(300000);
+
+    // Redirect stdout+stderr to /dev/null (ncurses uses /dev/tty now)
+    int devnull = open("/dev/null", O_WRONLY);
+    dup2(devnull, STDOUT_FILENO);
+    dup2(devnull, STDERR_FILENO);
+    close(devnull);
 
     if (!mp_internals->core.run())
       return false;
@@ -234,30 +226,21 @@ bool t_daemon::run(bool interactive)
       mp_internals->p2p.get().set_rpc_port(public_rpc_port);
     }
 
-    if (headless_regtest)
-    {
-      // Block in the normal p2p loop until the installed signal handler
-      // requests stop. No terminal thread can trigger premature shutdown.
+    // Start p2p in background thread
+    std::thread p2p_thread([this]() {
       mp_internals->p2p.run();
-    }
-    else
-    {
-      // Start p2p in background thread
-      std::thread p2p_thread([this]() {
-        mp_internals->p2p.run();
-      });
-  
-      // Wait for TUI to exit
-      if (tui_thread.joinable())
-        tui_thread.join();
-  
-      // TUI exited - stop everything
-      shutdown.store(true);
-      this->stop_p2p();
-  
-      if (p2p_thread.joinable())
-        p2p_thread.join();
-    }
+    });
+
+    // Wait for TUI to exit
+    if (tui_thread.joinable())
+      tui_thread.join();
+
+    // TUI exited - stop everything
+    shutdown.store(true);
+    this->stop_p2p();
+
+    if (p2p_thread.joinable())
+      p2p_thread.join();
 
     if (mp_internals->zmq)
       mp_internals->zmq->server.stop();
