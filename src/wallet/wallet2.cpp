@@ -46,6 +46,14 @@
 
 #if defined(CRYLO_CUSTODY_PRESIGN_HOLD_EXPERIMENT)
 #include <sys/socket.h>
+#include <openssl/rand.h>
+#include "custody_witness_receipt.h"
+
+#if !defined(CRYLO_CUSTODY_WITNESS_KEY_HEX) || \
+    !defined(CRYLO_CUSTODY_SIGNER_ID)
+#error "Dedicated custody build requires pinned witness and signer identity"
+#endif
+
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -262,13 +270,26 @@ bool custody_authorize_prepared(const std::string& prepared)
       ) != 1 || hash_size != 32)
     return false;
 
-  const std::string expected =
+  const std::string prepared_digest =
     epee::string_tools::buff_to_hex_nodelimer(
       std::string(
         reinterpret_cast<const char*>(hash),
         hash_size
       )
-    ) + "\n";
+    );
+
+  unsigned char nonce[32];
+
+  if (RAND_bytes(nonce,sizeof(nonce)) != 1)
+    return false;
+
+  const std::string challenge =
+    epee::string_tools::buff_to_hex_nodelimer(
+      std::string(
+        reinterpret_cast<const char*>(nonce),
+        sizeof(nonce)
+      )
+    );
 
   const uint32_t size =
     static_cast<uint32_t>(prepared.size());
@@ -281,10 +302,11 @@ bool custody_authorize_prepared(const std::string& prepared)
   };
 
   if (!send_all(length, sizeof(length)) ||
-      !send_all(prepared.data(), prepared.size()))
+      !send_all(prepared.data(), prepared.size()) ||
+      !send_all(challenge.data(), challenge.size()))
     return false;
 
-  std::string response(expected.size(), '\0');
+  std::string response(129, '\0');
 
   size_t received = 0;
 
@@ -310,7 +332,14 @@ bool custody_authorize_prepared(const std::string& prepared)
   }
 
   return std::chrono::steady_clock::now() < deadline &&
-         response == expected;
+         response.back() == '\n' &&
+         crylo_custody::verify_receipt(
+           CRYLO_CUSTODY_WITNESS_KEY_HEX,
+           CRYLO_CUSTODY_SIGNER_ID,
+           challenge,
+           prepared_digest,
+           response.substr(0,128)
+         );
 }
 
 }
