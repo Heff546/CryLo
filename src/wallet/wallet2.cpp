@@ -10770,6 +10770,43 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
 
       writer.EndArray();
 
+
+      // Private, signer-local prepared transaction evidence.
+      // Reuse the existing native transaction-proof primitive.
+      THROW_WALLET_EXCEPTION_IF(
+        dsts.size() != 1 || dsts.front().amount == 0,
+        error::wallet_internal_error,
+        "CUSTODY_PRESIGN_HOLD: invalid recipient"
+      );
+
+      const std::string proof_message =
+        "crylo-custody-prepared-v1";
+
+      writer.Key("recipientProof");
+
+      write_string(
+        get_tx_proof(
+          tx, tx_key, additional_tx_keys,
+          dsts.front().addr,
+          dsts.front().is_subaddress,
+          proof_message
+        )
+      );
+
+      writer.Key("changeProof");
+
+      if (change_dts.amount > 0)
+        write_string(
+          get_tx_proof(
+            tx, tx_key, additional_tx_keys,
+            change_dts.addr,
+            change_dts.is_subaddress,
+            proof_message
+          )
+        );
+      else
+        write_string("");
+
       writer.Key("unsignedNativeTransaction");
       write_string(
         epee::string_tools::buff_to_hex_nodelimer(
