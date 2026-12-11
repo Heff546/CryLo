@@ -4533,7 +4533,7 @@ namespace tools
     std::vector<crypto::hash> txids;
     try
     {
-      bool r = m_wallet->sign_multisig_tx(txs, txids);
+      bool r = m_wallet->sign_multisig_tx(blob, txs, txids);
       if (!r)
       {
         er.code = WALLET_RPC_ERROR_CODE_MULTISIG_SIGNATURE;

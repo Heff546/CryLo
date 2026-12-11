@@ -123,10 +123,16 @@ extern "C"
 #if defined(CRYLO_CUSTODY_PRESIGN_HOLD_EXPERIMENT)
 namespace {
 
-bool custody_authorize_prepared(const std::string& prepared)
+bool custody_authorize_prepared(
+  const std::string& prepared, unsigned stage = 1)
 {
   const char* configured =
-    std::getenv("CRYLO_CUSTODY_AUTH_SOCKET");
+    std::getenv(stage == 1
+      ? "CRYLO_CUSTODY_AUTH_SOCKET"
+      : "CRYLO_CUSTODY_CONTINUATION_SOCKET");
+
+  if (stage < 1 || stage > 3)
+    return false;
 
   if (!configured || prepared.empty() ||
       prepared.size() > 4000000)
@@ -338,7 +344,8 @@ bool custody_authorize_prepared(const std::string& prepared)
            CRYLO_CUSTODY_SIGNER_ID,
            challenge,
            prepared_digest,
-           response.substr(0,128)
+           response.substr(0,128),
+           stage
          );
 }
 
@@ -8627,6 +8634,60 @@ bool wallet2::load_multisig_tx_from_file(const std::string &filename, multisig_t
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs, std::vector<crypto::hash> &txids)
+{
+#if defined(CRYLO_CUSTODY_PRESIGN_HOLD_EXPERIMENT)
+  THROW_WALLET_EXCEPTION_IF(
+    true,
+    error::wallet_internal_error,
+    "CUSTODY_CONTINUATION: authenticated native bytes required"
+  );
+#endif
+  return sign_multisig_tx_impl(exported_txs,txids);
+}
+
+bool wallet2::sign_multisig_tx(
+  const cryptonote::blobdata &blob,
+  multisig_tx_set &exported_txs,
+  std::vector<crypto::hash> &txids)
+{
+#if defined(CRYLO_CUSTODY_PRESIGN_HOLD_EXPERIMENT)
+  multisig_tx_set exact;
+
+  if (!parse_multisig_tx_from_str(blob,exact))
+    return false;
+
+  const auto stage = exact.m_signers.size()+1;
+
+  if (!m_multisig ||
+      m_multisig_threshold != 3 ||
+      stage < 2 || stage > 3 ||
+      exact.m_ptx.size() != 1 ||
+      exact.m_signers.count(get_multisig_signer_public_key()) ||
+      frozen(exact))
+    return false;
+
+  if (exact.m_ptx.front().tx.rct_signatures.type !=
+      rct::RCTTypeBulletproofPlus_FullCommit)
+    return false;
+
+  THROW_WALLET_EXCEPTION_IF(
+    !custody_authorize_prepared(blob,stage),
+    error::wallet_internal_error,
+    "CUSTODY_CONTINUATION: authenticated authorization required"
+  );
+
+  exported_txs = std::move(exact);
+
+  return sign_multisig_tx_impl(exported_txs,txids);
+#else
+  static_cast<void>(blob);
+  return sign_multisig_tx(exported_txs,txids);
+#endif
+}
+
+bool wallet2::sign_multisig_tx_impl(
+  multisig_tx_set &exported_txs,
+  std::vector<crypto::hash> &txids)
 {
   THROW_WALLET_EXCEPTION_IF(exported_txs.m_ptx.empty(), error::wallet_internal_error, "No tx found");
 

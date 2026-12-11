@@ -41,8 +41,12 @@ inline bool verify_receipt(
     const std::string& signer,
     const std::string& challenge,
     const std::string& prepared_digest,
-    const std::string& signature)
+    const std::string& signature,
+    unsigned stage = 1)
 {
+    if (stage < 1 || stage > 3)
+        return false;
+
     if (signer.empty() || signer.size() > 128)
         return false;
 
@@ -67,7 +71,10 @@ inline bool verify_receipt(
         return false;
 
     const std::string message =
-        "CryLoNativeInitialAuthorization:v1\n" +
+        (stage == 1
+            ? std::string("CryLoNativeInitialAuthorization:v1\n")
+            : std::string("CryLoNativeContinuationAuthorization:v1\n") +
+              std::to_string(stage) + "\n") +
         signer + "\n" +
         challenge + "\n" +
         prepared_digest + "\n";
