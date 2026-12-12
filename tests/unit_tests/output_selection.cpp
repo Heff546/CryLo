@@ -34,6 +34,7 @@
 #include "cryptonote_core/tx_sanity_check.h"
 #include "cryptonote_config.h"
 #include <set>
+#include <cmath>
 #include <string>
 
 static tools::wallet2::transfer_container make_transfers_container(size_t N)
@@ -150,7 +151,7 @@ TEST(select_outputs, density)
     uint64_t o = picker.pick();
     if (o >= n_outs)
       continue;
-    auto it = std::lower_bound(offsets.begin(), offsets.end(), o);
+    auto it = std::upper_bound(offsets.begin(), offsets.end(), o);
     auto idx = std::distance(offsets.begin(), it);
     ASSERT_LT(idx, picks.size());
     ++picks[idx];
@@ -194,7 +195,7 @@ TEST(select_outputs, same_distribution)
     uint64_t o = picker.pick();
     if (o >= n_outs)
       continue;
-    auto it = std::lower_bound(offsets.begin(), offsets.end(), o);
+    auto it = std::upper_bound(offsets.begin(), offsets.end(), o);
     auto idx = std::distance(offsets.begin(), it);
     ASSERT_LT(idx, chain_picks.size());
     ++chain_picks[idx];
@@ -263,4 +264,27 @@ TEST(crylo_ringct_large_spend, explicit_picker_window_bounds)
   ASSERT_EQ(offsets[offsets.size() - CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW],
       mined.get_num_rct_outs());
   ASSERT_LT(mined.get_num_rct_outs(), normal.get_num_rct_outs());
+}
+
+
+TEST(crylo_ringct_large_spend, cumulative_output_boundary)
+{
+  // Each synthetic block contributes five outputs. A sharply concentrated
+  // gamma distribution targets the first zero-based index of the newest
+  // eligible block, with ample margin from the adjacent integer indices.
+  std::vector<uint64_t> offsets(3701);
+  for (size_t i = 0; i < offsets.size(); ++i)
+    offsets[i] = 5 * (i + 1);
+  const double shape = 1.0e8;
+  const double seconds_per_output = DIFFICULTY_TARGET_V2 / 5.0;
+  const double age = CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE *
+      DIFFICULTY_TARGET_V2 + 4.5 * seconds_per_output;
+  tools::gamma_picker picker(offsets, shape, std::log(age) / shape);
+  const uint64_t end = picker.get_num_rct_outs();
+  for (size_t i = 0; i < 64; ++i)
+  {
+    const uint64_t picked = picker.pick();
+    ASSERT_GE(picked, end - 5);
+    ASSERT_LT(picked, end);
+  }
 }
