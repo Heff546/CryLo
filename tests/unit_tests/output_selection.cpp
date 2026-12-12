@@ -120,7 +120,9 @@ TEST(select_outputs, gamma)
   MKOFFSETS(300000, 1);
   tools::gamma_picker picker(offsets);
   std::vector<double> ages(100000);
-  double age_scale = 120. * (offsets.size() / (double)n_outs);
+  // Convert synthetic output ages using the network's actual block target.
+  const double age_scale = static_cast<double>(DIFFICULTY_TARGET_V2) *
+      (offsets.size() / static_cast<double>(n_outs));
   for (size_t i = 0; i < ages.size(); )
   {
     uint64_t o = picker.pick();
@@ -128,7 +130,7 @@ TEST(select_outputs, gamma)
       continue;
     ages[i] = (n_outs - 1 - o) * age_scale;
     ASSERT_GE(ages[i], 0);
-    ASSERT_LE(ages[i], offsets.size() * 120);
+    ASSERT_LE(ages[i], offsets.size() * static_cast<double>(DIFFICULTY_TARGET_V2));
     ++i;
   }
   double median = epee::misc_utils::median(ages);
