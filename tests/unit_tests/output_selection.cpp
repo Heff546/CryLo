@@ -31,6 +31,9 @@
 #include "gtest/gtest.h"
 
 #include "wallet/wallet2.h"
+#include "cryptonote_core/tx_sanity_check.h"
+#include "cryptonote_config.h"
+#include <set>
 #include <string>
 
 static tools::wallet2::transfer_container make_transfers_container(size_t N)
@@ -217,4 +220,47 @@ TEST(select_outputs, same_distribution)
   avg_dev /= 100;
   MDEBUG("avg_dev: " << avg_dev);
   ASSERT_LT(avg_dev, 0.02);
+}
+
+
+// Preserve the privacy gate for the large-spend failures observed on testnet v4.
+// These are synthetic index sets with the observed aggregate counts, not
+// transaction data or a reproduction of the wallet's full ring construction.
+TEST(crylo_ringct_large_spend, observed_overlap_remains_rejected)
+{
+  constexpr uint64_t available = 18321;
+  const auto synthetic_recent_indices = [](size_t count) {
+    std::set<uint64_t> result;
+    for (size_t i = 0; i < count; ++i)
+      result.insert(14000 + i);
+    return result;
+  };
+  ASSERT_FALSE(cryptonote::tx_sanity_check(synthetic_recent_indices(1792), 2464, available));
+  ASSERT_FALSE(cryptonote::tx_sanity_check(synthetic_recent_indices(1408), 1804, available));
+
+  // Integer rounding follows the existing gate. Use recent synthetic indices
+  // to isolate the uniqueness check from the independent median-age check.
+  for (const size_t total : {size_t{2464}, size_t{1804}})
+  {
+    const size_t minimum = total * 8 / 10;
+    ASSERT_FALSE(cryptonote::tx_sanity_check(synthetic_recent_indices(minimum - 1), total, available));
+    ASSERT_TRUE(cryptonote::tx_sanity_check(synthetic_recent_indices(minimum), total, available));
+  }
+}
+
+TEST(crylo_ringct_large_spend, explicit_picker_window_bounds)
+{
+  // Synthetic cumulative output counts for a young chain. Distinguish the
+  // normal output maturity window and the existing mined-output exclusion.
+  std::vector<uint64_t> offsets(3701);
+  for (size_t i = 0; i < offsets.size(); ++i)
+    offsets[i] = 5 * (i + 1);
+  tools::gamma_picker normal(offsets);
+  tools::gamma_picker mined(offsets, 19.28, 1.0 / 1.61,
+      CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW);
+  ASSERT_EQ(offsets[offsets.size() - CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE],
+      normal.get_num_rct_outs());
+  ASSERT_EQ(offsets[offsets.size() - CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW],
+      mined.get_num_rct_outs());
+  ASSERT_LT(mined.get_num_rct_outs(), normal.get_num_rct_outs());
 }
