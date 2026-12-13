@@ -11797,6 +11797,9 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
 
   // throw if attempting a transaction with no destinations
   THROW_WALLET_EXCEPTION_IF(dsts.empty(), error::zero_destination);
+  // Keep the experimental batch path limited to its reviewed construction shape.
+  THROW_WALLET_EXCEPTION_IF(max_inputs_per_tx && (!use_rct || dsts.size() != 1 || !subtract_fee_from_outputs.empty()),
+    error::wallet_internal_error, "Bounded payment requires one RingCT destination and separately funded fees");
 
   // throw if subtract_fee_from_outputs has a bad index
   THROW_WALLET_EXCEPTION_IF(subtract_fee_from_outputs.size() && *subtract_fee_from_outputs.crbegin() >= dsts.size(),
@@ -12137,6 +12140,46 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
 
       auto try_carving_from_partial_payment = [&](uint64_t needed_fee, uint64_t available_for_fee)
       {
+        if (max_inputs_per_tx)
+        {
+          // Fee capacity belongs to this batch only. Recompute it from the
+          // selected inputs and actual destination instead of inheriting the
+          // preceding batch's fee/change or a provisional test transaction.
+          uint64_t batch_inputs = 0;
+          for (const size_t idx : tx.selected_transfers)
+            batch_inputs += m_transfers[idx].amount();
+          THROW_WALLET_EXCEPTION_IF(tx.dsts.size() != 1 || tx.dsts.front().amount > batch_inputs,
+            error::wallet_internal_error, "Invalid bounded payment accounting");
+          uint64_t capacity = batch_inputs - tx.dsts.front().amount;
+          if (capacity >= needed_fee)
+            return capacity;
+          const uint64_t shortfall = needed_fee - capacity;
+          // An unfinished payment can defer just the shortfall. If the last
+          // input slot is occupied, reopen even a fully allocated destination
+          // rather than trying to append an input beyond the budget.
+          if (shortfall < tx.dsts.front().amount &&
+              (!dsts.empty() || tx.selected_transfers.size() >= max_inputs_per_tx))
+          {
+            if (dsts.empty())
+            {
+              THROW_WALLET_EXCEPTION_IF(original_output_index != 1 || destination_index != 1,
+                error::wallet_internal_error, "Invalid bounded payment destination state");
+              dsts.push_back(tx.dsts.front());
+              dsts.front().amount = 0;
+              --original_output_index;
+              --destination_index;
+            }
+            THROW_WALLET_EXCEPTION_IF(dsts.size() != 1 ||
+              memcmp(&dsts.front().addr, &tx.dsts.front().addr, sizeof(dsts.front().addr)) ||
+              dsts.front().is_subaddress != tx.dsts.front().is_subaddress ||
+              shortfall > std::numeric_limits<uint64_t>::max() - dsts.front().amount,
+              error::wallet_internal_error, "Invalid bounded payment remainder");
+            tx.dsts.front().amount -= shortfall;
+            dsts.front().amount += shortfall;
+            capacity += shortfall;
+          }
+          return capacity;
+        }
         // The check against original_output_index is to ensure the last entry in tx.dsts is really
         // a partial payment. Otherwise multiple requested outputs to the same address could
         // fool this logic into thinking there is a partial payment.
@@ -12237,6 +12280,12 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
               detail::digit_split_strategy, tx_dust_policy(::config::DEFAULT_DUST_THRESHOLD), test_tx, test_ptx, use_view_tags);
           txBlob = t_serializable_object_to_blob(test_ptx.tx);
           needed_fee = calculate_fee(use_per_byte_fee, test_ptx.tx, txBlob.size(), base_fee, fee_quantization_mask);
+          if (max_inputs_per_tx && needed_fee > test_ptx.fee)
+          {
+            available_for_fee = try_carving_from_partial_payment(needed_fee, available_for_fee);
+            THROW_WALLET_EXCEPTION_IF(needed_fee > available_for_fee,
+              error::wallet_internal_error, "Bounded payment fee could not be funded");
+          }
           LOG_PRINT_L2("Made an attempt at a  final " << get_weight_string(test_ptx.tx, txBlob.size()) << " tx, with " << print_money(test_ptx.fee) <<
             " fee  and " << print_money(test_ptx.change_dts.amount) << " change");
         } while (needed_fee > test_ptx.fee && ++fee_tries < 10);
@@ -12260,6 +12309,11 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
           LOG_PRINT_L2("We have more to pay, starting another tx");
           txes.push_back(TX());
           original_output_index = 0;
+          if (max_inputs_per_tx)
+          {
+            available_for_fee = 0;
+            needed_fee = 0;
+          }
         }
       }
     }
