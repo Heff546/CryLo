@@ -930,12 +930,13 @@ async function trackConsolidation(txList, walletName, address) {
 }
 
 async function consolidateUtxos() {
+  const walletName = State.walletName;
+  const walletAddress = State.address;
   // Get own address
   const addrRes = await window.crylo.walletRpc('get_address', { account_index: 0 });
   if (!addrRes.ok) return toast('Failed to get wallet address: ' + addrRes.error, 'error');
   const myAddress = addrRes.result.address;
-  const walletName = State.walletName;
-  if (State.address !== myAddress || !walletName) return toast('Wallet changed. Please try again.', 'error');
+  if (State.walletName !== walletName || State.address !== walletAddress || walletAddress !== myAddress || !walletName) return toast('Wallet changed. Please try again.', 'error');
 
   const confirmed = await window.crylo.confirm({
     type: 'question',
@@ -958,9 +959,10 @@ async function consolidateUtxos() {
       account_index: 0
     }, 300000);  // 5 min timeout for large UTXO sets
 
+    if (State.walletName !== walletName || State.address !== myAddress) return;
     if (!res.ok) {
-      toast('Consolidation failed: ' + res.error, 'error');
-      el('consolidate-info').textContent = 'Failed: ' + res.error;
+      toast('Consolidation submission not verified: ' + res.error, 'error');
+      el('consolidate-info').textContent = 'Submission not verified. Check transaction history before retrying. ' + res.error;
     } else {
       const txList = res.result && res.result.tx_hash_list;
       if (!Array.isArray(txList) || !txList.length ||
@@ -977,8 +979,9 @@ async function consolidateUtxos() {
       }
     }
   } catch (e) {
-    toast('Consolidation error: ' + e.message, 'error');
-    el('consolidate-info').textContent = 'Error: ' + e.message;
+    if (State.walletName !== walletName || State.address !== myAddress) return;
+    toast('Consolidation submission not verified: ' + e.message, 'error');
+    el('consolidate-info').textContent = 'Submission not verified. Check transaction history before retrying.';
   }
 
   el('consolidate-btn').disabled = false;
