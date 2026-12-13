@@ -10,6 +10,7 @@ from framework.wallet import Wallet
 TARGET_OUTPUTS = 18321
 MAX_GENERATED_BLOCKS = 21000
 RING_SIZE = 22
+INPUT_BUDGET = 32
 
 
 def require(condition, message):
@@ -20,6 +21,44 @@ def require(condition, message):
 def output_count(daemon):
     d = daemon.get_output_distribution([0], 0, 0, cumulative=True).distributions[0]
     return int(d.distribution[-1])
+
+
+def construct_bounded(wallet, method, params):
+    # Explicit preview-only construction. Existing RPC defaults stay unchanged.
+    params.update(account_index=0, subaddr_indices=[], priority=0,
+                  ring_size=RING_SIZE, unlock_time=0, payment_id='',
+                  get_tx_keys=False, do_not_relay=True, get_tx_hex=False,
+                  get_tx_metadata=False, max_inputs_per_tx=INPUT_BUDGET)
+    return wallet.rpc.send_json_rpc_request(dict(method=method, params=params,
+                                                jsonrpc='2.0', id='0'))
+
+
+def check_batches(res, minimum_inputs):
+    groups = [list(g.key_images) for g in res.spent_key_images_list]
+    require(len(groups) == len(res.tx_hash_list) == len(res.amount_list) == len(res.fee_list),
+            'Batch response lengths mismatch')
+    require(len(groups) > 1 and all(0 < len(g) <= INPUT_BUDGET for g in groups),
+            'Input budget was not respected')
+    images = [ki for group in groups for ki in group]
+    require(len(images) >= minimum_inputs and len(set(images)) == len(images),
+            'Missing or duplicate transaction inputs')
+    require(all(int(a) > 0 for a in res.amount_list) and all(int(f) > 0 for f in res.fee_list),
+            'Invalid payment amount or fee')
+    print('Constructed batches:', len(groups), 'total inputs:', len(images),
+          'maximum inputs per batch:', max(map(len, groups)), flush=True)
+    return len(images)
+
+
+def failure_summary(exc):
+    # Report recognized reasons only; no transaction metadata or wallet identifiers.
+    for reason in ('Transaction sanity check failed', 'Input budget reached',
+                   'not enough unlocked money', 'Transaction would be too large',
+                   'Created transaction(s) failed sanity check', 'Input budget was not respected',
+                   'Batch response lengths mismatch', 'Missing or duplicate transaction inputs',
+                   'Large payment amount or response mismatch', 'Sweep amount and fee reconciliation mismatch'):
+        if reason.lower() in str(exc).lower():
+            return reason
+    return type(exc).__name__
 
 
 def main():
@@ -63,26 +102,29 @@ def main():
         amount = sum(amounts[:minimum_inputs - 1]) + 1
         require(amount < unlocked, 'Insufficient balance for large-spend fixture')
         try:
-            res = sender.transfer([{'address': destination, 'amount': amount}],
-                                  ring_size=RING_SIZE, do_not_relay=True,
-                                  get_tx_key=False, get_tx_hex=False)
-            require(int(res.amount) == amount and int(res.fee) > 0 and
-                    len(res.tx_hash) == 64, 'Large payment amount or response mismatch')
+            res = construct_bounded(sender, 'transfer_split', {
+                'destinations': [{'address': destination, 'amount': amount}]})
+            check_batches(res, minimum_inputs)
+            require(sum(map(int, res.amount_list)) == amount and
+                    all(len(txid) == 64 for txid in res.tx_hash_list),
+                    'Large payment amount or response mismatch')
             print('Minimum %d-input payment: PASS' % minimum_inputs, flush=True)
-        except Exception:
+        except Exception as exc:
             failures.append('%d-input payment' % minimum_inputs)
-            print('Minimum %d-input payment: FAIL' % minimum_inputs, flush=True)
+            print('Minimum %d-input payment: FAIL:' % minimum_inputs,
+                  failure_summary(exc), flush=True)
 
     try:
-        res = sender.sweep_all(address=source, ring_size=RING_SIZE,
-                               do_not_relay=True, get_tx_keys=False, get_tx_hex=False)
-        require(len(res.tx_hash_list) > 0 and
-                sum(res.amount_list) + sum(res.fee_list) == unlocked,
+        res = construct_bounded(sender, 'sweep_all', {
+            'address': source, 'outputs': 1, 'below_amount': 0})
+        require(check_batches(res, len(amounts)) == len(amounts),
+                'Sweep did not cover exact mature input inventory')
+        require(sum(map(int, res.amount_list)) + sum(map(int, res.fee_list)) == unlocked,
                 'Sweep amount and fee reconciliation mismatch')
         print('Consolidation: PASS', flush=True)
-    except Exception:
+    except Exception as exc:
         failures.append('consolidation')
-        print('Consolidation: FAIL', flush=True)
+        print('Consolidation: FAIL:', failure_summary(exc), flush=True)
 
     require(daemon.get_info().tx_pool_size == 0, 'Unexpected transaction relay')
     require(int(sender.get_balance().unlocked_balance) == unlocked,
