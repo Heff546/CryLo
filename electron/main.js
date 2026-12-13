@@ -11,6 +11,7 @@ const { spawn, spawnSync } = require('child_process');
 const http = require('http');
 const os = require('os');
 const { ethers } = require('ethers');
+const { executeBounded, journal } = require('./security/bounded-wallet-operation');
 const {
   isWalletDocument,
   trustedIpcSender,
@@ -535,10 +536,49 @@ secureIpcHandle('daemon-rpc', async (_, method, params) => {
   catch (e) { return { ok: false, error: e.message }; }
 });
 
-// Wallet RPC
+// Serialize bounded operations against wallet-changing renderer RPCs.
+// Existing bridge RPC calls are unchanged outside an active bounded operation.
+let boundedWalletActive = false;
+let walletMutationsInFlight = 0;
+const boundedReadMethods = new Set([
+  'get_address', 'get_balance', 'get_height', 'get_transfers',
+  'get_transfer_by_txid', 'incoming_transfers', 'get_accounts',
+  'get_version', 'get_languages', 'validate_address'
+]);
+
 secureIpcHandle('wallet-rpc', async (_, method, params, timeoutMs) => {
-  try { return { ok: true,  result: await walletRpc(method, params, timeoutMs || 10000) }; }
+  const mutation = !boundedReadMethods.has(method);
+  if (boundedWalletActive && mutation)
+    return { ok: false, error: 'A CryLo payment or consolidation is active. Wait for its result.' };
+  if (mutation) walletMutationsInFlight++;
+  try { return { ok: true, result: await walletRpc(method, params, timeoutMs || 10000) }; }
   catch (e) { return { ok: false, error: e.message }; }
+  finally { if (mutation) walletMutationsInFlight--; }
+});
+
+secureIpcHandle('bounded-wallet-operation', async (_, request) => {
+  if (boundedWalletActive || walletMutationsInFlight || shuttingDown)
+    return { ok: false, error: 'Wallet is busy. No new payment was started.' };
+  boundedWalletActive = true;
+  try {
+    return await executeBounded({
+      request,
+      rpc: (method, params, timeout) => {
+        if (shuttingDown) throw new Error('Wallet is shutting down');
+        return walletRpc(method, params, timeout);
+      },
+      network: () => daemonRpc('get_info'),
+      getJournal: address => journal(path.join(getUserDataPath(), 'bounded-payment-pending'), address),
+      confirm: async opts => {
+        if (!mainWindow || mainWindow.isDestroyed() || shuttingDown) return false;
+        const result = await dialog.showMessageBox(mainWindow, {
+          type: 'question', buttons: ['Submit transactions', 'Cancel'],
+          defaultId: 1, cancelId: 1, noLink: true, title: opts.title, message: opts.message
+        });
+        return result.response === 0 && !shuttingDown;
+      }
+    });
+  } finally { boundedWalletActive = false; }
 });
 
 // List wallet files in wallet dir

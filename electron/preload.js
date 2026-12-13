@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('crylo', {
   // ── RPC ──────────────────────────────────────────────────────────────
   daemonRpc:   (method, params)  => ipcRenderer.invoke('daemon-rpc',   method, params),
   walletRpc:   (method, params, timeout)  => ipcRenderer.invoke('wallet-rpc', method, params, timeout),
+  boundedWalletOperation: request => ipcRenderer.invoke('bounded-wallet-operation', request),
   // ── Local helpers ─────────────────────────────────────────────────────
   listWallets: ()                => ipcRenderer.invoke('list-wallets'),
   nexusWalletCreate: (walletName, cryloAddress) =>

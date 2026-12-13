@@ -843,51 +843,62 @@ async function loadTransactions() {
 }
 
 // ─── Send ─────────────────────────────────────────────────────────────────────
+let boundedWalletBusy = false;
+
+function setBoundedWalletBusy(busy, operation) {
+  boundedWalletBusy = busy;
+  el('send-btn').disabled = busy;
+  el('consolidate-btn').disabled = busy;
+  el('send-btn').textContent = busy && operation === 'payment' ? 'Preparing payment...' : 'Send →';
+  el('consolidate-btn').textContent = busy && operation === 'consolidation' ?
+    '🔄 Preparing consolidation...' : '🔄 Consolidate UTXOs (merge small inputs)';
+}
+
+function boundedFailure(res) {
+  const hashes = Array.isArray(res?.hashes) ? res.hashes : [];
+  return (res?.error || 'Wallet operation not verified. Check transaction history before retrying.') +
+    (hashes.length ? '\nTransaction IDs:\n' + hashes.join('\n') : '');
+}
+
 async function sendTx() {
-  const addr       = el('send-addr').value.trim();
+  if (boundedWalletBusy) return;
+  const walletName = State.walletName;
+  const sourceAddress = State.address;
+  const destination = el('send-addr').value.trim();
   const amountText = el('send-amount').value.trim();
-  const pid        = el('send-pid').value.trim();
-  const note       = el('send-note').value.trim();
+  const paymentId = el('send-pid').value.trim();
+  const note = el('send-note').value.trim();
+  if (!walletName || !sourceAddress || !destination)
+    return toast('Open a wallet and enter a recipient address.', 'error');
+  // The native split RPC has no transaction-note parameter. Do not discard it silently.
+  if (note) return toast('Transaction notes are not supported in this testnet payment candidate. Clear the note to proceed.', 'error');
   let amountAtomic;
-
-  if (!addr) return toast('Please enter a recipient address.', 'error');
-
   try {
     amountAtomic = cryloToAtomic(amountText);
-  } catch (err) {
-    return toast(err.message || 'Please enter a valid amount.', 'error');
-  }
+    if (!Number.isSafeInteger(Number(amountAtomic))) throw new Error('Amount exceeds exact RPC precision.');
+  } catch (err) { return toast(err.message || 'Invalid amount.', 'error'); }
 
-  const confirmed = await window.crylo.confirm({
-    title: 'Confirm Send',
-    message: `Send ${amountText}  CryLo to:\n${addr}\n\nThis cannot be undone.`,
-    buttons: ['Send', 'Cancel']
-  });
-  if (!confirmed) return;
-
-  el('send-btn').disabled = true;
-  el('send-btn').textContent = 'Sending...';
-
-  const destinations = [{ amount: Number(amountAtomic), address: addr }];
-  const params = { destinations, account_index: 0 };
-  if (pid) params.payment_id = pid;
-  if (note) params.tx_extra = note;
-
-  const res = await window.crylo.walletRpc('transfer', params);
-
-  el('send-btn').disabled = false;
-  el('send-btn').textContent = 'Send →';
-
-  if (!res.ok) return toast(`Send failed: ${res.error}`, 'error');
-
-  toast(`Sent! TXID: ${res.result.tx_hash.slice(0, 16)}...`, 'success', 6000);
-  // Clear fields
-  el('send-addr').value   = '';
-  el('send-amount').value = '';
-  el('send-pid').value    = '';
-  el('send-note').value   = '';
-  // Refresh balance
-  setTimeout(updateBalance, 3000);
+  setBoundedWalletBusy(true, 'payment');
+  try {
+    const res = await window.crylo.boundedWalletOperation({
+      operation: 'payment', sourceAddress, destination, amountAtomic, paymentId
+    });
+    if (State.walletName !== walletName || State.address !== sourceAddress) return;
+    if (res?.cancelled) return;
+    if (!res?.ok) {
+      await window.crylo.confirm({ type: 'warning', title: 'Payment status',
+        message: boundedFailure(res), buttons: ['OK', 'Close'] });
+      return;
+    }
+    toast('Submitted ' + res.summary.transactionCount + ' transaction(s). Check transaction history for confirmations.', 'success', 8000);
+    el('send-addr').value = '';
+    el('send-amount').value = '';
+    el('send-pid').value = '';
+    el('send-note').value = '';
+    setTimeout(updateBalance, 3000);
+  } catch (_) {
+    toast('Payment status unavailable. Check transaction history before retrying.', 'error', 10000);
+  } finally { setBoundedWalletBusy(false); }
 }
 
 
@@ -930,62 +941,36 @@ async function trackConsolidation(txList, walletName, address) {
 }
 
 async function consolidateUtxos() {
+  if (boundedWalletBusy) return;
   const walletName = State.walletName;
-  const walletAddress = State.address;
-  // Get own address
-  const addrRes = await window.crylo.walletRpc('get_address', { account_index: 0 });
-  if (!addrRes.ok) return toast('Failed to get wallet address: ' + addrRes.error, 'error');
-  const myAddress = addrRes.result.address;
-  if (State.walletName !== walletName || State.address !== walletAddress || walletAddress !== myAddress || !walletName) return toast('Wallet changed. Please try again.', 'error');
-
-  const confirmed = await window.crylo.confirm({
-    type: 'question',
-    title: 'Consolidate UTXOs',
-    message: 'This will consolidate eligible unlocked outputs by sending them to your own address. One or more transactions may be required. Locked outputs and uneconomical fractional outputs may remain.\n\nNetwork fees apply to each transaction.\n\nProceed?',
-    buttons: ['Consolidate', 'Cancel']
-  });
-  if (!confirmed || State.walletName !== walletName || State.address !== myAddress) return;
-
-  consolidationTracking = null;
-  el('consolidate-btn').disabled = true;
-  el('consolidate-btn').textContent = '🔄 Consolidating...';
-  el('consolidate-info').style.display = 'block';
-  el('consolidate-info').style.color = '';
-  el('consolidate-info').textContent = 'Consolidating eligible unlocked outputs...';
-
+  const myAddress = State.address;
+  if (!walletName || !myAddress) return toast('Open a wallet first.', 'error');
+  if (consolidationTracking) return toast('A consolidation is still being confirmed.', 'info');
+  setBoundedWalletBusy(true, 'consolidation');
+  const info = el('consolidate-info');
+  info.style.display = 'block';
+  info.style.color = '';
+  info.textContent = 'Preparing eligible unlocked outputs for review...';
   try {
-    const res = await window.crylo.walletRpc('sweep_all', {
-      address: myAddress,
-      account_index: 0
-    }, 300000);  // 5 min timeout for large UTXO sets
-
+    const res = await window.crylo.boundedWalletOperation({
+      operation: 'consolidation', sourceAddress: myAddress
+    });
     if (State.walletName !== walletName || State.address !== myAddress) return;
-    if (!res.ok) {
-      toast('Consolidation submission not verified: ' + res.error, 'error');
-      el('consolidate-info').textContent = 'Submission not verified. Check transaction history before retrying. ' + res.error;
-    } else {
-      const txList = res.result && res.result.tx_hash_list;
-      if (!Array.isArray(txList) || !txList.length ||
-          txList.some(txid => typeof txid !== 'string' || !/^[0-9a-f]{64}$/i.test(txid)) ||
-          new Set(txList).size !== txList.length) {
-        el('consolidate-info').textContent = 'Submission status unavailable. Check transaction history before retrying.';
-        toast('Consolidation response could not be verified.', 'error');
-      } else {
-        const txCount = txList.length;
-        toast('Consolidation submitted: ' + txCount + ' transaction(s).', 'success', 8000);
-        el('consolidate-info').textContent = 'Confirmed: 0/' + txCount + ' transactions (4 blocks each).';
-        setTimeout(updateBalance, 5000);
-        void trackConsolidation(txList, walletName, myAddress);
-      }
+    if (res?.cancelled) { info.textContent = 'Consolidation cancelled.'; return; }
+    if (!res?.ok) {
+      info.textContent = 'Submission not verified. Check transaction history before retrying.';
+      await window.crylo.confirm({ type: 'warning', title: 'Consolidation status',
+        message: boundedFailure(res), buttons: ['OK', 'Close'] });
+      return;
     }
-  } catch (e) {
-    if (State.walletName !== walletName || State.address !== myAddress) return;
-    toast('Consolidation submission not verified: ' + e.message, 'error');
-    el('consolidate-info').textContent = 'Submission not verified. Check transaction history before retrying.';
-  }
-
-  el('consolidate-btn').disabled = false;
-  el('consolidate-btn').textContent = '🔄 Consolidate UTXOs (merge small inputs)';
+    const txList = res.summary.hashes;
+    info.textContent = 'Confirmed: 0/' + txList.length + ' transactions (4 blocks each).';
+    toast('Consolidation submitted: ' + txList.length + ' transaction(s).', 'success', 8000);
+    setTimeout(updateBalance, 5000);
+    void trackConsolidation(txList, walletName, myAddress);
+  } catch (_) {
+    info.textContent = 'Submission status unavailable. Check transaction history before retrying.';
+  } finally { setBoundedWalletBusy(false); }
 }
 
 // ─── Vesting ──────────────────────────────────────────────────────────────────
@@ -1184,6 +1169,7 @@ function switchTab(tab) {
 }
 
 async function switchWallet() {
+  if (boundedWalletBusy) return toast('Wait for the active wallet operation to finish.', 'info');
   const confirmed = await window.crylo.confirm({
     title: 'Switch Wallet',
     message:
@@ -1191,7 +1177,7 @@ async function switchWallet() {
     buttons: ['Yes', 'Cancel']
   });
 
-  if (!confirmed) return;
+  if (!confirmed || boundedWalletBusy) return;
 
   /*
    * Stop daemon mining before closing the wallet so the daemon
@@ -1211,15 +1197,17 @@ async function switchWallet() {
   State.miningStartHeight = null;
 
   try {
-    await window.crylo.walletRpc(
+    const closed = await window.crylo.walletRpc(
       'close_wallet',
       { autosave_current: true }
     );
+    if (!closed.ok) return toast('Wallet could not be closed. Check its current status.', 'error');
   } catch (error) {
     console.error(
       'Failed to close active wallet:',
       error
     );
+    return toast('Wallet could not be closed. Check its current status.', 'error');
   }
 
   // Stop wallet-specific refresh tasks.
