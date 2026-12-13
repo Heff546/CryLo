@@ -1866,11 +1866,10 @@ if (
         result?.error || 'Onboarding failed'
       );
 
-      /*
-       * A duplicate registration attempt may revert after onboarding
-       * has already succeeded. Refresh anyway so on-chain truth is
-       * displayed instead of leaving the interface stale.
-       */
+      // Failed onboarding must not initiate any refresh/re-registration cycle.
+      // Existing balances continue through the ordinary read-only refresh.
+      stopNexusPostCreateRefresh();
+      return;
     }
 
     try {

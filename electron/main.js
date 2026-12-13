@@ -681,6 +681,19 @@ function safeNexusFileName(cryloAddress) {
 }
 
 
+async function readOnboardingResponse(response, operation) {
+  if (!response.ok) {
+    throw new Error(operation + ' unavailable (HTTP ' + response.status + ')');
+  }
+  let data;
+  try { data = await response.json(); }
+  catch (_) { throw new Error(operation + ' returned invalid JSON'); }
+  if (!data || data.ok !== true) {
+    throw new Error(operation + ' was not accepted');
+  }
+  return data;
+}
+
 async function performBoundNexusWalletRegistration(wallet) {
   if (!wallet || !wallet.address || !wallet.privateKey) {
     throw new Error(
@@ -689,9 +702,10 @@ async function performBoundNexusWalletRegistration(wallet) {
   }
 
   const challengeResponse = await fetch(
-    `${BRIDGE_API_URL}/nexus/onboarding-challenge`,
+    `${bridgeApiEndpoint()}/nexus/onboarding-challenge`,
     {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json'
       },
@@ -701,22 +715,16 @@ async function performBoundNexusWalletRegistration(wallet) {
     }
   );
 
-  const challenge = await challengeResponse.json();
-
-  if (!challengeResponse.ok || !challenge.ok) {
-    throw new Error(
-      challenge.error ||
-      'Failed to request Nexus onboarding challenge'
-    );
-  }
+  const challenge = await readOnboardingResponse(challengeResponse, 'Nexus onboarding challenge');
 
   const signature =
     await wallet.signMessage(challenge.message);
 
   const registerResponse = await fetch(
-    `${BRIDGE_API_URL}/nexus/register-bound-wallet`,
+    `${bridgeApiEndpoint()}/nexus/register-bound-wallet`,
     {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json'
       },
@@ -727,14 +735,7 @@ async function performBoundNexusWalletRegistration(wallet) {
     }
   );
 
-  const registration = await registerResponse.json();
-
-  if (!registerResponse.ok || !registration.ok) {
-    throw new Error(
-      registration.error ||
-      'Failed to register Nexus wallet'
-    );
-  }
+  const registration = await readOnboardingResponse(registerResponse, 'Nexus wallet registration');
 
   return registration;
 }
@@ -789,6 +790,9 @@ secureIpcHandle('nexus-wallet-create', async (_, walletName, cryloAddress) => {
 
     if (fs.existsSync(file)) {
       const existing = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (existing.cryloAddress !== cryloAddress || !existing.nexusAddress || !existing.privateKey) {
+        throw new Error('Existing Nexus binding is incomplete or belongs to another CryLo wallet');
+      }
       let registration = null;
 
       if (
@@ -919,53 +923,12 @@ secureIpcHandle('nexus-wallet-load', async (_, walletName, cryloAddress) => {
       );
     }
 
-    /*
-     * Reconcile the permanent Nexus binding in the background.
-     *
-     * This does not create or replace a Nexus wallet. The
-     * Foundation onboarding route is idempotent and completes
-     * any missing registration, activity, or starter-gas state
-     * for the exact wallet already bound to this CryLo wallet.
-     */
-    registerBoundNexusWallet(existingWallet)
-      .then(registration => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send(
-            'nexus-wallet-onboarding-result',
-            {
-              ok: true,
-              nexusAddress: existingWallet.address,
-              registration
-            }
-          );
-        }
-      })
-      .catch(error => {
-        console.error(
-          'Nexus wallet reconciliation failed:',
-          error
-        );
-
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send(
-            'nexus-wallet-onboarding-result',
-            {
-              ok: false,
-              nexusAddress: existingWallet.address,
-              error:
-                error?.shortMessage ||
-                error?.reason ||
-                error?.message ||
-                String(error)
-            }
-          );
-        }
-      });
-
+    // Loading an existing permanent binding is strictly read-only.
+    // Registration is initiated by explicit wallet creation, never by refresh.
     return {
       ok: true,
       nexusAddress: data.nexusAddress,
-      onboardingPending: true
+      onboardingPending: false
     };
   } catch (e) {
     return { ok: false, error: e.message };
