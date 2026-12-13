@@ -892,24 +892,65 @@ async function sendTx() {
 
 
 // ─── Consolidate UTXOs ───────────────────────────────────────────────────────
+let consolidationTracking = null;
+
+async function trackConsolidation(txList, walletName, address) {
+  const tracking = {};
+  consolidationTracking = tracking;
+  const stillCurrent = () => consolidationTracking === tracking &&
+    State.walletName === walletName && State.address === address;
+  const poll = async () => {
+    if (!stillCurrent()) return;
+    let confirmed = 0;
+    let pending = 0;
+    for (const txid of txList) {
+      if (!stillCurrent()) return;
+      try {
+        const res = await window.crylo.walletRpc('get_transfer_by_txid', { txid });
+        if (!stillCurrent()) return;
+        const tx = res.ok && res.result && res.result.transfer;
+        if (tx && tx.txid === txid && Number(tx.confirmations) >= 4) confirmed++;
+        else if (tx && tx.txid === txid) pending++;
+      } catch (_) { /* Unavailable status is not confirmation. */ }
+    }
+    if (!stillCurrent()) return;
+    if (confirmed === txList.length) {
+      consolidationTracking = null;
+      el('consolidate-info').textContent = 'Consolidation confirmed: all ' + confirmed + ' transactions have at least 4 confirmations.';
+      el('consolidate-info').style.color = 'var(--success)';
+      updateBalance();
+      return;
+    }
+    const unknown = txList.length - confirmed - pending;
+    el('consolidate-info').textContent = 'Confirmed: ' + confirmed + '/' + txList.length +
+      ' transactions (4 blocks each).' + (unknown ? ' Status unavailable for ' + unknown + '.' : '');
+    setTimeout(poll, 30000);
+  };
+  await poll();
+}
+
 async function consolidateUtxos() {
   // Get own address
   const addrRes = await window.crylo.walletRpc('get_address', { account_index: 0 });
   if (!addrRes.ok) return toast('Failed to get wallet address: ' + addrRes.error, 'error');
   const myAddress = addrRes.result.address;
+  const walletName = State.walletName;
+  if (State.address !== myAddress || !walletName) return toast('Wallet changed. Please try again.', 'error');
 
   const confirmed = await window.crylo.confirm({
     type: 'question',
     title: 'Consolidate UTXOs',
-    message: 'This will merge all your small inputs (UTXOs) into one large output by sending your entire balance to yourself.\n\nThis is needed when you have many small mining rewards and want to send large amounts.\n\nA small network fee will be deducted.\n\nProceed?',
+    message: 'This will consolidate eligible unlocked outputs by sending them to your own address. One or more transactions may be required. Locked outputs and uneconomical fractional outputs may remain.\n\nNetwork fees apply to each transaction.\n\nProceed?',
     buttons: ['Consolidate', 'Cancel']
   });
-  if (!confirmed) return;
+  if (!confirmed || State.walletName !== walletName || State.address !== myAddress) return;
 
+  consolidationTracking = null;
   el('consolidate-btn').disabled = true;
   el('consolidate-btn').textContent = '🔄 Consolidating...';
   el('consolidate-info').style.display = 'block';
-  el('consolidate-info').textContent = 'Sweeping all outputs to your address...';
+  el('consolidate-info').style.color = '';
+  el('consolidate-info').textContent = 'Consolidating eligible unlocked outputs...';
 
   try {
     const res = await window.crylo.walletRpc('sweep_all', {
@@ -921,32 +962,18 @@ async function consolidateUtxos() {
       toast('Consolidation failed: ' + res.error, 'error');
       el('consolidate-info').textContent = 'Failed: ' + res.error;
     } else {
-      const txList = res.result.tx_hash_list || [];
-      const txCount = txList.length || 1;
-      toast('Consolidation sent! ' + txCount + ' transaction(s). Tracking confirmations...', 'success', 8000);
-      el('consolidate-info').textContent = txCount + ' tx sent. Waiting for 4 block confirmations (0/4)...';
-      setTimeout(updateBalance, 5000);
-
-      // Track confirmation status
-      if (txList.length > 0) {
-        const txid = txList[0];
-        const confirmInterval = setInterval(async () => {
-          try {
-            const txRes = await window.crylo.walletRpc('get_transfer_by_txid', { txid: txid });
-            if (txRes.ok && txRes.result && txRes.result.transfer) {
-              const conf = txRes.result.transfer.confirmations || 0;
-              if (conf >= 4) {
-                clearInterval(confirmInterval);
-                el('consolidate-info').textContent = '✅ Consolidation confirmed! (' + conf + ' blocks)';
-                el('consolidate-info').style.color = 'var(--success)';
-                setTimeout(() => { el('consolidate-info').style.display = 'none'; }, 10000);
-                updateBalance();
-              } else {
-                el('consolidate-info').textContent = 'Confirming: ' + conf + '/4 blocks...';
-              }
-            }
-          } catch (e) { /* ignore polling errors */ }
-        }, 30000); // check every 30s
+      const txList = res.result && res.result.tx_hash_list;
+      if (!Array.isArray(txList) || !txList.length ||
+          txList.some(txid => typeof txid !== 'string' || !/^[0-9a-f]{64}$/i.test(txid)) ||
+          new Set(txList).size !== txList.length) {
+        el('consolidate-info').textContent = 'Submission status unavailable. Check transaction history before retrying.';
+        toast('Consolidation response could not be verified.', 'error');
+      } else {
+        const txCount = txList.length;
+        toast('Consolidation submitted: ' + txCount + ' transaction(s).', 'success', 8000);
+        el('consolidate-info').textContent = 'Confirmed: 0/' + txCount + ' transactions (4 blocks each).';
+        setTimeout(updateBalance, 5000);
+        void trackConsolidation(txList, walletName, myAddress);
       }
     }
   } catch (e) {
@@ -1220,6 +1247,7 @@ async function switchWallet() {
     nexusPostCreateRefreshTimer = null;
   }
 
+  consolidationTracking = null;
   State.walletName = '';
   State.address = '';
   State.nexusAddress = '';
