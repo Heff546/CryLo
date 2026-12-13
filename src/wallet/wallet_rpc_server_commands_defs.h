@@ -673,6 +673,7 @@ namespace wallet_rpc
       std::string payment_id;
       bool get_tx_keys;
       bool do_not_relay;
+      uint64_t max_inputs_per_tx;
       bool get_tx_hex;
       bool get_tx_metadata;
 
@@ -686,6 +687,7 @@ namespace wallet_rpc
         KV_SERIALIZE(payment_id)
         KV_SERIALIZE(get_tx_keys)
         KV_SERIALIZE_OPT(do_not_relay, false)
+        KV_SERIALIZE_OPT(max_inputs_per_tx, (uint64_t)0)
         KV_SERIALIZE_OPT(get_tx_hex, false)
         KV_SERIALIZE_OPT(get_tx_metadata, false)
       END_KV_SERIALIZE_MAP()
@@ -876,6 +878,7 @@ namespace wallet_rpc
       bool get_tx_keys;
       uint64_t below_amount;
       bool do_not_relay;
+      uint64_t max_inputs_per_tx;
       bool get_tx_hex;
       bool get_tx_metadata;
 
@@ -892,6 +895,7 @@ namespace wallet_rpc
         KV_SERIALIZE(get_tx_keys)
         KV_SERIALIZE(below_amount)
         KV_SERIALIZE_OPT(do_not_relay, false)
+        KV_SERIALIZE_OPT(max_inputs_per_tx, (uint64_t)0)
         KV_SERIALIZE_OPT(get_tx_hex, false)
         KV_SERIALIZE_OPT(get_tx_metadata, false)
       END_KV_SERIALIZE_MAP()
