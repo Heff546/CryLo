@@ -72,6 +72,7 @@ test('uncertain second transaction leaves journal and blocks retry', async () =>
   const r = await executeBounded(f.opts);
   assert.equal(r.uncertain, true);
   assert.equal(r.submitted, 1);
+  assert.equal(r.acknowledgedAmountAtomic, '120');
   assert.deepEqual(f.saved().hashes, [hash(1), hash(2)]);
   const retry = await executeBounded(f.opts);
   assert.equal(retry.uncertain, true);

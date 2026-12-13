@@ -10075,6 +10075,9 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
             boost::join(o.second | boost::adaptors::transformed([](uint64_t out){return std::to_string(out);}), " "));
     }
 
+    // Use a conservative wallet-chain snapshot for the maturity check across all response chunks.
+    // An unlocked flag alone does not establish minimum ring-member age.
+    const uint64_t maturity_height = get_blockchain_current_height();
     // get the keys for those
     // the response can get large and end up rejected by the anti DoS limits, so chunk it if needed
     size_t offset = 0;
@@ -10101,7 +10104,14 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
 
       offset += chunk_size;
       for (size_t i = 0; i < chunk_daemon_resp.outs.size(); ++i)
-        daemon_resp.outs.push_back(std::move(chunk_daemon_resp.outs[i]));
+      {
+        auto &out = chunk_daemon_resp.outs[i];
+        // Retain the daemon's unlock check and additionally require the existing
+        // minimum age. Subtraction after the height guard avoids overflow.
+        out.unlocked = out.unlocked && out.height <= maturity_height &&
+            maturity_height - out.height >= CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE;
+        daemon_resp.outs.push_back(std::move(out));
+      }
     }
 
     std::unordered_map<uint64_t, uint64_t> scanty_outs;

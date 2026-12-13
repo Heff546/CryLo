@@ -445,6 +445,8 @@ function openMainScreen() {
   // Initial data load - poll a few times to let wallet finish scanning
   let initAttempts = 0;
   async function initialLoad() {
+    // Initialize the active wallet identity independently of the selected tab.
+    try { await ensureCryLoAddressLoaded(); } catch (_) { /* retry on the next refresh */ }
     await refreshAll();
     initAttempts++;
     if (initAttempts < 5) setTimeout(initialLoad, 2000);
@@ -856,7 +858,10 @@ function setBoundedWalletBusy(busy, operation) {
 
 function boundedFailure(res) {
   const hashes = Array.isArray(res?.hashes) ? res.hashes : [];
-  return (res?.error || 'Wallet operation not verified. Check transaction history before retrying.') +
+  const acknowledged = Number.isSafeInteger(res?.submitted) && res.submitted >= 0 && res.submitted <= hashes.length
+    ? '\nAcknowledged submissions: ' + res.submitted + '/' + hashes.length +
+      ' (not a confirmation count). Further submissions may be uncertain.' : '';
+  return (res?.error || 'Wallet operation not verified. Check transaction history before retrying.') + acknowledged +
     (hashes.length ? '\nTransaction IDs:\n' + hashes.join('\n') : '');
 }
 
@@ -1745,10 +1750,13 @@ async function loadNexusBuyback() {
 }
 
 async function ensureCryLoAddressLoaded() {
+  const walletName = State.walletName;
+  if (!walletName) return false;
   if (State.address) return true;
 
   const addrRes = await window.crylo.walletRpc('get_address', { account_index: 0 });
-  if (addrRes.ok && addrRes.result && addrRes.result.address) {
+  if (State.walletName !== walletName) return false;
+  if (addrRes.ok && addrRes.result && typeof addrRes.result.address === 'string' && addrRes.result.address) {
     State.address = addrRes.result.address;
     const receiveEl = document.getElementById('receive-address');
     if (receiveEl) receiveEl.textContent = State.address;

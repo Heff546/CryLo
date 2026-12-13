@@ -152,6 +152,7 @@ async function executeBounded({ rpc, network, confirm, getJournal, request }) {
   } catch (_) {
     // Avoid exposing RPC bodies, metadata or unknown secret-bearing errors.
     return recorded ? { ok: false, uncertain: true, hashes: plan.summary.hashes, submitted,
+      acknowledgedAmountAtomic: plan.batches.slice(0, submitted).reduce((sum, batch) => sum + BigInt(batch.amountAtomic), 0n).toString(),
       error: 'Submission incomplete or uncertain. Review transaction history before any further payment.' } :
       { ok: false, error: 'Payment plan could not be prepared or authorized. No submission was attempted.' };
   }
