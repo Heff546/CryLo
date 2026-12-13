@@ -819,7 +819,14 @@ async function loadTransactions() {
     } else if (isChange) {
       statusBadge = '<div class="tx-locked-badge" style="background:rgba(79,195,247,0.1);color:#4fc3f7">↩ Change</div>';
     } else if (isLocked) {
-      statusBadge = '<div class="tx-locked-badge">🔒 locked</div>';
+      // Native RPC reports the later vested unlock for combined miner payments.
+      // This badge describes the historical reward, not its remaining unspent balance.
+      const combinedMinerReward = isMined && tx.height >= 2 &&
+        Array.isArray(tx.amounts) && tx.amounts.length === 2 &&
+        Number(tx.unlock_time) === Number(tx.height) + 18514;
+      statusBadge = combinedMinerReward
+        ? '<div class="tx-locked-badge" title="Combined instant and 45-day vested mining reward; see Vesting for details">Partially vested</div>'
+        : '<div class="tx-locked-badge">🔒 locked</div>';
     }
 
     const item = document.createElement('div');
