@@ -12,6 +12,8 @@ const http = require('http');
 const os = require('os');
 const { ethers } = require('ethers');
 const { executeBounded, journal } = require('./security/bounded-wallet-operation');
+const { requireBridgeApiUrl } = require('./security/private-bridge');
+const { rememberBridgeStatusCapability, bridgeStatusCapability } = require('./security/bridge-status-capabilities');
 const {
   isWalletDocument,
   trustedIpcSender,
@@ -1320,21 +1322,27 @@ secureIpcHandle('nexus-burn-for-crylo', async (_, amountText, walletName, cryloA
 
 secureIpcHandle('bridge-request', async (_, payload) => {
   try {
-    const res = await fetch(`${BRIDGE_API_URL}/bridge/request`, {
+    const endpoint = requireBridgeApiUrl(BRIDGE_API_URL);
+    await getNexusRuntimeConfig();
+    const res = await fetch(`${endpoint}/bridge/request`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(payload)
     });
-
-    const text = await res.text();
+    const raw = await res.text();
     let data;
-    try { data = JSON.parse(text); } catch (_) { data = { error: text }; }
-
-    if (!res.ok) {
-      return { ok: false, error: data.error || text || `HTTP ${res.status}` };
+    try { data = JSON.parse(raw); }
+    catch (_) { throw new Error('Bridge request returned invalid JSON'); }
+    if (!res.ok || !data?.paymentId || !data?.integratedAddress ||
+        !data?.statusToken) {
+      return { ok: false, error: data?.error || 'Incomplete private bridge request' };
     }
-
-    return { ok: true, ...data };
+    // Never return the 256-bit status bearer capability to renderer localStorage.
+    // If persistence fails, never expose this address for a native deposit.
+    rememberBridgeStatusCapability(getUserDataPath(), data.paymentId, data.statusToken);
+    const { statusToken, ...publicResult } = data;
+    return { ok: true, ...publicResult };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -1342,22 +1350,25 @@ secureIpcHandle('bridge-request', async (_, payload) => {
 
 secureIpcHandle('bridge-status', async (_, paymentId) => {
   try {
-    const res = await fetch(`${BRIDGE_API_URL}/bridge/status/${encodeURIComponent(paymentId)}`);
-
-    const text = await res.text();
-    let data;
-    try { data = JSON.parse(text); } catch (_) { data = { error: text }; }
-
-    if (!res.ok) {
-      return { ok: false, error: data.error || text || `HTTP ${res.status}` };
+    const endpoint = requireBridgeApiUrl(BRIDGE_API_URL);
+    await getNexusRuntimeConfig();
+    const token = bridgeStatusCapability(getUserDataPath(), paymentId);
+    const res = await fetch(`${endpoint}/bridge/status`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json',
+        'X-Bridge-Status-Token': token },
+      body: JSON.stringify({ paymentId })
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.ok) {
+      return { ok: false, error: data?.error || `Bridge status HTTP ${res.status}` };
     }
-
-    return { ok: true, ...data };
+    return { ok: true, status: data.status };
   } catch (e) {
     return { ok: false, error: e.message };
   }
 });
-
 
 secureIpcHandle('bridge-release-status', async (_, nexusTxHash) => {
   try {

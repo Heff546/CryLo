@@ -3046,16 +3046,11 @@ function pollCryLoBridgeStatus() {
 
           deposit.lastStatusError = '';
 
-          if (res.processed) {
+          // The private endpoint returns state only, not public transaction identifiers.
+          if (res.status === 'minted') {
             deposit.processed = true;
-            deposit.nexusTx =
-              res.processed.nexus_tx_hash ||
-              res.processed.nexusTxHash ||
-              res.processed.txHash ||
-              res.processed.mintTxHash ||
-              'processed';
-
-            deposit.submissionState = 'processed';
+            deposit.nexusTx = '';
+            deposit.submissionState = 'minted';
             changed = true;
           }
         } catch (error) {
