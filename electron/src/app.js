@@ -918,15 +918,21 @@ async function trackConsolidation(txList, walletName, address) {
   const poll = async () => {
     if (!stillCurrent()) return;
     let confirmed = 0;
-    let pending = 0;
+    let known = 0;
+    let minimum = 4;
     for (const txid of txList) {
       if (!stillCurrent()) return;
       try {
         const res = await window.crylo.walletRpc('get_transfer_by_txid', { txid });
         if (!stillCurrent()) return;
         const tx = res.ok && res.result && res.result.transfer;
-        if (tx && tx.txid === txid && Number(tx.confirmations) >= 4) confirmed++;
-        else if (tx && tx.txid === txid) pending++;
+        if (!tx || tx.txid !== txid || tx.type === 'failed') continue;
+        const confirmations = tx.confirmations === undefined && ['pending', 'pool'].includes(tx.type)
+          ? 0 : tx.confirmations;
+        if (!Number.isSafeInteger(confirmations) || confirmations < 0) continue;
+        known++;
+        minimum = Math.min(minimum, confirmations);
+        if (confirmations >= 4) confirmed++;
       } catch (_) { /* Unavailable status is not confirmation. */ }
     }
     if (!stillCurrent()) return;
@@ -937,9 +943,11 @@ async function trackConsolidation(txList, walletName, address) {
       updateBalance();
       return;
     }
-    const unknown = txList.length - confirmed - pending;
-    el('consolidate-info').textContent = 'Confirmed: ' + confirmed + '/' + txList.length +
-      ' transactions (4 blocks each).' + (unknown ? ' Status unavailable for ' + unknown + '.' : '');
+    const unknown = txList.length - known;
+    const progress = unknown
+      ? 'Confirmation status unavailable for ' + unknown + ' of ' + txList.length + ' transactions.'
+      : 'Confirmations: ' + minimum + '/4 (least-confirmed transaction).';
+    el('consolidate-info').textContent = progress + ' Fully confirmed: ' + confirmed + '/' + txList.length + ' transactions.';
     setTimeout(poll, 30000);
   };
   await poll();
@@ -969,7 +977,7 @@ async function consolidateUtxos() {
       return;
     }
     const txList = res.summary.hashes;
-    info.textContent = 'Confirmed: 0/' + txList.length + ' transactions (4 blocks each).';
+    info.textContent = 'Waiting for confirmation status of ' + txList.length + ' transactions (4 confirmations each).';
     toast('Consolidation submitted: ' + txList.length + ' transaction(s).', 'success', 8000);
     setTimeout(updateBalance, 5000);
     void trackConsolidation(txList, walletName, myAddress);
