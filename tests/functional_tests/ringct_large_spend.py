@@ -42,8 +42,8 @@ def check_batches(res, minimum_inputs):
     require(len(groups) > 1 and all(0 < len(g) <= INPUT_BUDGET for g in groups),
             'Input budget was not respected')
     images = [ki for group in groups for ki in group]
-    require(len(images) >= minimum_inputs and len(set(images)) == len(images),
-            'Missing or duplicate transaction inputs')
+    require(len(set(images)) == len(images), 'Duplicate transaction inputs')
+    require(len(images) >= minimum_inputs, 'Too few transaction inputs')
     require(all(int(a) > 0 for a in res.amount_list) and all(int(f) > 0 for f in res.fee_list),
             'Invalid payment amount or fee')
     print('Constructed batches:', len(groups), 'total inputs:', len(images),
@@ -94,6 +94,8 @@ def settle_disposable(daemon, sender, receiver, source, destination, amount):
 
     receiver.refresh()
     before_sender = int(sender.get_balance().balance)
+    original_inputs = {t.key_image for t in sender.incoming_transfers(transfer_type='available').transfers
+                       if t.unlocked and not t.frozen and not t.spent}
     before_receiver = int(receiver.get_balance().balance)
     payment = construct_bounded(sender, 'transfer_split', {
         'destinations': [{'address': destination, 'amount': amount}]}, metadata=True)
@@ -114,11 +116,39 @@ def settle_disposable(daemon, sender, receiver, source, destination, amount):
             'Settlement sweep inventory mismatch')
     sweep = construct_bounded(sender, 'sweep_all', {
         'address': source, 'outputs': 1, 'below_amount': 0}, metadata=True)
-    require(check_batches(sweep, len(mature)) == len(mature), 'Settlement sweep inventory incomplete')
+    inventory = {t.key_image: t for t in mature}
+    require(len(inventory) == len(mature) and all(inventory), 'Invalid mature input identities')
+    selected = {ki for group in sweep.spent_key_images_list for ki in group.key_images}
+    remaining_original = original_inputs.intersection(inventory)
+    check_batches(sweep, len(remaining_original))
+    require(selected.issubset(inventory), 'Sweep selected an unexpected input')
+    require(remaining_original.issubset(selected), 'Sweep omitted an original mature mining input')
+    excluded = set(inventory) - selected
+    payment_hashes = set(payment.tx_hash_list)
+    if excluded:
+        require(all(inventory[ki].tx_hash in payment_hashes for ki in excluded),
+                'Sweep excluded non-payment outputs')
+        require(max(int(inventory[ki].amount) for ki in excluded) <
+                min(int(inventory[ki].amount) for ki in selected),
+                'Excluded change is not smaller than every selected input')
+    selected_amount = sum(int(inventory[ki].amount) for ki in selected)
+    residual = sum(int(inventory[ki].amount) for ki in excluded)
     fees = sum(map(int, sweep.fee_list))
-    require(sum(map(int, sweep.amount_list)) + fees == int(before.unlocked_balance),
+    require(selected_amount + residual == int(before.unlocked_balance),
+            'Settlement sweep residual mismatch')
+    require(sum(map(int, sweep.amount_list)) + fees == selected_amount,
             'Settlement sweep fee mismatch')
+    print('Mature inputs before sweep:', len(mature), flush=True)
+    print('Original mature inputs consolidated:', len(remaining_original), flush=True)
+    print('Excluded payment change outputs:', len(excluded), flush=True)
+    print('Excluded payment change atomic units:', residual, flush=True)
     confirm(sender, sweep)
+    after = {t.key_image: t for t in sender.incoming_transfers(transfer_type='all').transfers}
+    require(all(ki in after and after[ki].spent for ki in selected),
+            'Confirmed sweep did not spend every selected input')
+    require(all(ki in after and not after[ki].spent and
+                int(after[ki].amount) == int(inventory[ki].amount) for ki in excluded),
+            'Excluded payment change was not preserved')
     require(int(before.balance) - int(sender.get_balance().balance) == fees,
             'Confirmed self-sweep balance mismatch')
     print('Consolidation settlement: PASS', flush=True)
