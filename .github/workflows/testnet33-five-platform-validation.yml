@@ -119,6 +119,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ "$RUNNER_OS" = macOS ]; then
+            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          elif [ "$RUNNER_OS" = Windows ]; then
+            export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
+            export TMP="$TEMP"
+          fi
           (cd source/electron && node --test test/*.test.js)
           npm test --prefix source/node-operator/runtime
           echo 'FULL_PLATFORM_REGRESSION_TESTS: PASS'
@@ -525,6 +531,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ "$RUNNER_OS" = macOS ]; then
+            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          elif [ "$RUNNER_OS" = Windows ]; then
+            export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
+            export TMP="$TEMP"
+          fi
           (cd source/electron && node --test test/*.test.js)
           npm test --prefix source/node-operator/runtime
           echo 'FULL_PLATFORM_REGRESSION_TESTS: PASS'
