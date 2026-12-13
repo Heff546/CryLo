@@ -1,9 +1,11 @@
 """Opt-in regression for native large-input transaction construction.
 
 Run only via the isolated functional_tests_rpc harness. No real wallets,
-public network, or relay. The deliberately large synthetic chain may take
+public network, or production relay. Optional settlement is confined to the
+fresh offline fakechain. The deliberately large synthetic chain may take
 considerable CPU time; this is not part of the default RPC test suite.
 """
+import os
 from framework.daemon import Daemon
 from framework.wallet import Wallet
 
@@ -23,12 +25,12 @@ def output_count(daemon):
     return int(d.distribution[-1])
 
 
-def construct_bounded(wallet, method, params):
+def construct_bounded(wallet, method, params, metadata=False):
     # Explicit preview-only construction. Existing RPC defaults stay unchanged.
     params.update(account_index=0, subaddr_indices=[], priority=0,
                   ring_size=RING_SIZE, unlock_time=0, payment_id='',
                   get_tx_keys=False, do_not_relay=True, get_tx_hex=False,
-                  get_tx_metadata=False, max_inputs_per_tx=INPUT_BUDGET)
+                  get_tx_metadata=metadata, max_inputs_per_tx=INPUT_BUDGET)
     return wallet.rpc.send_json_rpc_request(dict(method=method, params=params,
                                                 jsonrpc='2.0', id='0'))
 
@@ -59,6 +61,68 @@ def failure_summary(exc):
         if reason.lower() in str(exc).lower():
             return reason
     return type(exc).__name__
+
+
+def settle_disposable(daemon, sender, receiver, source, destination, amount):
+    # Explicitly opt-in; the native preview-only RPC restriction stays intact.
+    info = daemon.get_info()
+    require(info.nettype == 'fakechain' and info.offline and info.tx_pool_size == 0,
+            'Settlement requires an empty offline disposable fakechain')
+    miner = Wallet(idx=2)
+    miner.create_wallet(filename='ringct-regression-confirmation-miner')
+    mining_address = miner.get_address().address
+    require(len({source, destination, mining_address}) == 3, 'Distinct fixture wallets required')
+
+    def confirm(wallet, result):
+        info = daemon.get_info()
+        require(info.nettype == 'fakechain' and info.offline and info.tx_pool_size == 0,
+                'Unsafe settlement environment')
+        hashes = list(result.tx_hash_list)
+        metadata = list(result.tx_metadata_list)
+        require(len(hashes) == len(metadata) and len(set(hashes)) == len(hashes),
+                'Settlement metadata count mismatch')
+        for expected, item in zip(hashes, metadata):
+            require(wallet.relay_tx(item).tx_hash == expected, 'Unexpected settled transaction hash')
+        require(daemon.get_info().tx_pool_size == len(hashes), 'Pool did not accept all fixture transactions')
+        daemon.generateblocks(mining_address, 5)
+        sender.refresh()
+        receiver.refresh()
+        require(daemon.get_info().tx_pool_size == 0, 'Fixture transaction pool not drained')
+        for txid in hashes:
+            require(wallet.get_transfer_by_txid(txid).transfer.confirmations >= 1,
+                    'Fixture transaction not confirmed')
+
+    receiver.refresh()
+    before_sender = int(sender.get_balance().balance)
+    before_receiver = int(receiver.get_balance().balance)
+    payment = construct_bounded(sender, 'transfer_split', {
+        'destinations': [{'address': destination, 'amount': amount}]}, metadata=True)
+    check_batches(payment, 112)
+    require(sum(map(int, payment.amount_list)) == amount, 'Settlement payment mismatch')
+    payment_fees = sum(map(int, payment.fee_list))
+    confirm(sender, payment)
+    require(int(receiver.get_balance().balance) - before_receiver == amount,
+            'Confirmed receiver amount mismatch')
+    require(before_sender - int(sender.get_balance().balance) == amount + payment_fees,
+            'Confirmed sender debit mismatch')
+    print('112-input payment settlement: PASS', flush=True)
+
+    before = sender.get_balance()
+    mature = [t for t in sender.incoming_transfers(transfer_type='available').transfers
+              if t.unlocked and not t.frozen and not t.spent]
+    require(sum(int(t.amount) for t in mature) == int(before.unlocked_balance),
+            'Settlement sweep inventory mismatch')
+    sweep = construct_bounded(sender, 'sweep_all', {
+        'address': source, 'outputs': 1, 'below_amount': 0}, metadata=True)
+    require(check_batches(sweep, len(mature)) == len(mature), 'Settlement sweep inventory incomplete')
+    fees = sum(map(int, sweep.fee_list))
+    require(sum(map(int, sweep.amount_list)) + fees == int(before.unlocked_balance),
+            'Settlement sweep fee mismatch')
+    confirm(sender, sweep)
+    require(int(before.balance) - int(sender.get_balance().balance) == fees,
+            'Confirmed self-sweep balance mismatch')
+    print('Consolidation settlement: PASS', flush=True)
+    print('Public-network transactions: NO', flush=True)
 
 
 def main():
@@ -131,6 +195,9 @@ def main():
             'Unexpected wallet spend')
     print('Transactions relayed: NO', flush=True)
     require(not failures, 'Failed large-spend cases: ' + ', '.join(failures))
+    if os.environ.get('CRYLO_RINGCT_SETTLEMENT_TEST') == '1':
+        settle_disposable(daemon, sender, receiver, source, destination,
+                          sum(amounts[:111]) + 1)
 
 
 if __name__ == '__main__':
