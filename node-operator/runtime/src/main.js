@@ -205,6 +205,7 @@ async function run() {
 
   const status = createInitialStatus({
     serviceVersion: packageJson.version,
+    network: config.network,
     operatorAddress:
       config.operatorAddress,
     nodeId,
@@ -1746,15 +1747,26 @@ async function run() {
     }
   }
 
-  await heartbeat();
+  function scheduleNextHeartbeat() {
+    if (stopping) return;
 
-  timer = setInterval(() => {
-    heartbeat().catch(error => {
-      log('error', 'heartbeat-failed', {
-        error: error.message
-      });
-    });
-  }, intervalMs);
+    timer = setTimeout(async () => {
+      timer = null;
+
+      try {
+        await heartbeat();
+      } catch (error) {
+        log('error', 'heartbeat-failed', {
+          error: error.message
+        });
+      }
+
+      scheduleNextHeartbeat();
+    }, intervalMs);
+  }
+
+  await heartbeat();
+  scheduleNextHeartbeat();
 
   /*
    * Keep this timer referenced. It is the persistent lifecycle
@@ -1769,7 +1781,8 @@ async function shutdown(signal) {
   stopping = true;
 
   if (timer) {
-    clearInterval(timer);
+    clearTimeout(timer);
+    timer = null;
   }
 
   if (operatorTransportRuntime) {

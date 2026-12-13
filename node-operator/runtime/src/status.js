@@ -20,15 +20,21 @@ function createWorker(name) {
 
 function createInitialStatus({
   serviceVersion,
+  network,
   operatorAddress,
   nodeId,
   startedAt
 }) {
+  if (network !== NETWORK) {
+    throw new Error(
+      `Unsupported CryLoNexus network: ${network}`
+    );
+  }
   return {
     schemaVersion: SCHEMA_VERSION,
     protocolVersion: PROTOCOL_VERSION,
     serviceVersion,
-    network: NETWORK,
+    network,
     chainId: CHAIN_ID,
     nodeId,
     operatorAddress,
