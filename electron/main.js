@@ -5110,6 +5110,7 @@ function createWindow() {
     minHeight: 700,
     backgroundColor: '#0d0d1a',
     title: 'CryLo Wallet',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
