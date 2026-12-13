@@ -422,6 +422,7 @@ async function restoreWallet() {
 
 // ─── Main screen ──────────────────────────────────────────────────────────────
 function openMainScreen() {
+  resetConsolidationStatus();
   const setupScreen = el('setup-screen');
   const mainScreen = el('main-screen');
 
@@ -910,6 +911,17 @@ async function sendTx() {
 // ─── Consolidate UTXOs ───────────────────────────────────────────────────────
 let consolidationTracking = null;
 
+function resetConsolidationStatus() {
+  // Invalidate outstanding polls before resetting the session-specific display.
+  consolidationTracking = null;
+  const info = el('consolidate-info');
+  if (info) {
+    info.textContent = '';
+    info.style.color = '';
+    info.style.display = 'none';
+  }
+}
+
 async function trackConsolidation(txList, walletName, address) {
   const tracking = {};
   consolidationTracking = tracking;
@@ -1251,7 +1263,7 @@ async function switchWallet() {
     nexusPostCreateRefreshTimer = null;
   }
 
-  consolidationTracking = null;
+  resetConsolidationStatus();
   State.walletName = '';
   State.address = '';
   State.nexusAddress = '';

@@ -33,6 +33,7 @@ function fixture() {
     info, State,
     set: values => { statuses = values; },
     start: () => vm.runInContext("trackConsolidation(['a','b'], 'wallet', 'address')", context),
+    reset: () => vm.runInContext('resetConsolidationStatus()', context),
     tick: async () => { const fn = timer; timer = undefined; await fn(); },
     refreshed: () => refreshed,
     scheduled: () => Boolean(timer)
@@ -71,4 +72,41 @@ test('unavailable or invalid status never counts as confirmed', async () => {
   f.State.walletName = 'different';
   await f.tick();
   assert.equal(f.scheduled(), false);
+});
+
+test('completed consolidation message is cleared on wallet session reset', async () => {
+  const f = fixture();
+  f.set({a: {type: 'out', confirmations: 4}, b: {type: 'out', confirmations: 5}});
+  await f.start();
+  assert.match(f.info.textContent, /Consolidation confirmed/);
+  f.reset();
+  assert.equal(f.info.textContent, '');
+  assert.equal(f.info.style.color, '');
+  assert.equal(f.info.style.display, 'none');
+});
+
+test('old polls cannot restore status after switching away and back', async () => {
+  const f = fixture();
+  f.set({a: {type: 'out', confirmations: 1}, b: {type: 'out', confirmations: 1}});
+  await f.start();
+  assert.match(f.info.textContent, /Confirmations: 1\/4/);
+  f.reset();
+  f.State.walletName = 'different';
+  f.State.walletName = 'wallet';
+  f.set({a: {type: 'out', confirmations: 4}, b: {type: 'out', confirmations: 4}});
+  await f.tick();
+  assert.equal(f.info.textContent, '');
+  assert.equal(f.info.style.display, 'none');
+  assert.equal(f.refreshed(), 0);
+  assert.equal(f.scheduled(), false);
+});
+
+test('opening the main screen and successfully switching wallets reset consolidation UI', () => {
+  const open = app.slice(app.indexOf('function openMainScreen() {'), app.indexOf('function openMainScreen() {') + 200);
+  assert.ok(open.includes('resetConsolidationStatus();'));
+  const switching = app.slice(app.indexOf('async function switchWallet() {'));
+  const close = switching.indexOf('if (!closed.ok)');
+  const reset = switching.indexOf('resetConsolidationStatus();');
+  const clear = switching.indexOf("State.walletName = '';");
+  assert.ok(close >= 0 && reset > close && clear > reset);
 });
