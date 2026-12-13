@@ -12,7 +12,8 @@ const http = require('http');
 const os = require('os');
 const { ethers } = require('ethers');
 const { executeBounded, journal } = require('./security/bounded-wallet-operation');
-const { requireBridgeApiUrl } = require('./security/private-bridge');
+const { privateReleaseCommitment, requireBridgeApiUrl } = require('./security/private-bridge');
+const NEXUS_PROFILE = require('./security/nexus-network-profile.json');
 const { rememberBridgeStatusCapability, bridgeStatusCapability } = require('./security/bridge-status-capabilities');
 const {
   isWalletDocument,
@@ -64,9 +65,19 @@ function formatNexusGasUnits(amount) {
   return ethers.formatUnits(amount, NEXUS_GAS_DECIMALS);
 }
 
-const BRIDGE_API_URL =
-  process.env.CRYLONEXUS_API_URL ||
-  'http://34.19.201.107/crylonexus-api';
+const BRIDGE_API_URL = process.env.CRYLONEXUS_API_URL || NEXUS_PROFILE.bridgeApiUrl;
+function bridgeApiEndpoint() { return requireBridgeApiUrl(BRIDGE_API_URL); }
+function assertPinnedTestnetNexusProfile() {
+  if (NEXUS_PROFILE.network !== 'testnet' ||
+      NEXUS_PROFILE.l1Network !== 'testnet' ||
+      NEXUS_PROFILE.bridgePrivacyVersion !== 'private-v3-canonical' ||
+      !Number.isSafeInteger(NEXUS_PROFILE.chainId) ||
+      NEXUS_PROFILE.chainId !== 5546 ||
+      !ethers.isHexString(NEXUS_PROFILE.genesisHash, 32)) {
+    throw new Error('Nexus Private V3 chain identity not yet pinned into this Electron release');
+  }
+}
+
 
 const NEXUS_RUNTIME_CACHE_MS = 60_000;
 
@@ -96,6 +107,7 @@ const OPTIONAL_NEXUS_CONTRACTS = [
 ];
 
 async function getNexusRuntimeConfig(forceRefresh = false) {
+  assertPinnedTestnetNexusProfile();
   const now = Date.now();
 
   if (
@@ -107,7 +119,7 @@ async function getNexusRuntimeConfig(forceRefresh = false) {
   }
 
   const response = await fetch(
-    `${BRIDGE_API_URL}/nexus/bridge-config`,
+    `${bridgeApiEndpoint()}/nexus/bridge-config`,
     {
       headers: {
         Accept: 'application/json'
@@ -137,12 +149,12 @@ async function getNexusRuntimeConfig(forceRefresh = false) {
   const chainId = Number(data.chainId);
   const sourceContracts = data.contracts || {};
 
-  if (!/^https?:\/\//i.test(rpc)) {
-    throw new Error('CryLoNexus Foundation returned an invalid RPC URL.');
-  }
+  requireBridgeApiUrl(rpc);
 
-  if (!Number.isSafeInteger(chainId) || chainId <= 0) {
-    throw new Error('CryLoNexus Foundation returned an invalid chain ID.');
+  if (!Number.isSafeInteger(chainId) || chainId !== NEXUS_PROFILE.chainId ||
+      data.bridgePrivacyVersion !== 'private-v3-canonical' ||
+      data.cryloL1Network !== NEXUS_PROFILE.l1Network) {
+    throw new Error('Nexus bridge API does not match the signed Electron network identity');
   }
 
   const contracts = {};
@@ -165,6 +177,21 @@ async function getNexusRuntimeConfig(forceRefresh = false) {
     }
 
     contracts[name] = normalized;
+  }
+
+  // The V3 private bridge is a protocol upgrade, NOT a separate token.
+  // Do not accept a Foundation manifest pointing at the unused parallel
+  // wrapped asset or its new BridgeManager on existing Nexus 5546.
+  for (const [name,pinned] of [
+    ['wCryLo',NEXUS_PROFILE.wCryLoAddress],
+    ['BridgeManager',NEXUS_PROFILE.bridgeManagerAddress],
+    ['BridgeLedger',NEXUS_PROFILE.bridgeLedgerAddress],
+    ['BridgeReserveVault',NEXUS_PROFILE.bridgeReserveVaultAddress]
+  ]) {
+    if (!ethers.isAddress(pinned) ||
+        contracts[name] !== ethers.getAddress(pinned)) {
+      throw new Error('Nexus single-token V3 contract identity mismatch: '+name);
+    }
   }
 
   /*
@@ -208,12 +235,50 @@ async function getNexusRuntimeConfig(forceRefresh = false) {
     );
   }
 
+  const genesis = await provider.getBlock(0);
+  if (!genesis || genesis.hash.toLowerCase() !== NEXUS_PROFILE.genesisHash.toLowerCase()) {
+    throw new Error('Nexus genesis mismatch: refusing to connect this wallet');
+  }
+  // Verify the EXISTING on-chain bridge lock, not merely the API manifest.
+  // An empty separate V3 token or newly published bridge must never replace
+  // the canonical 11-decimal wrapped asset displayed by Electron.
+  const canonicalToken = new ethers.Contract(contracts.wCryLo,[
+    'function bridgeManager() view returns(address)',
+    'function bridgeManagerLocked() view returns(bool)',
+    'function decimals() view returns(uint8)',
+    'function totalSupply() view returns(uint256)'
+  ],provider);
+  const canonicalManager = new ethers.Contract(contracts.BridgeManager,[
+    'function wCryLo() view returns(address)',
+    'function bridgeLedger() view returns(address)',
+    'function bridgeReserveVault() view returns(address)'
+  ],provider);
+  const canonicalReserve = new ethers.Contract(contracts.BridgeReserveVault,[
+    'function totalReserved() view returns(uint256)'
+  ],provider);
+  const [realManager,isLocked,precision,wrappedSupply,
+    managerToken,managerLedger,managerReserve,reserved] = await Promise.all([
+      canonicalToken.bridgeManager(),canonicalToken.bridgeManagerLocked(),
+      canonicalToken.decimals(),canonicalToken.totalSupply(),
+      canonicalManager.wCryLo(),canonicalManager.bridgeLedger(),
+      canonicalManager.bridgeReserveVault(),canonicalReserve.totalReserved()
+    ]);
+  if (!isLocked || Number(precision)!==11 ||
+      ethers.getAddress(realManager)!==contracts.BridgeManager ||
+      ethers.getAddress(managerToken)!==contracts.wCryLo ||
+      ethers.getAddress(managerLedger)!==contracts.BridgeLedger ||
+      ethers.getAddress(managerReserve)!==contracts.BridgeReserveVault ||
+      wrappedSupply!==reserved) {
+    throw new Error('Nexus canonical wCryLo bridge backing and authority mismatch');
+  }
   const runtime = Object.freeze({
     platform: data.platform,
     configVersion: data.configVersion,
     environment: data.environment,
     networkName: data.networkName,
     version: data.version,
+    bridgePrivacyVersion: data.bridgePrivacyVersion,
+    cryloL1Network: data.cryloL1Network,
     chainId,
     chainIdHex: data.chainIdHex,
     blockchainId: data.blockchainId,
@@ -1267,58 +1332,56 @@ secureIpcHandle('nexus-burn-for-crylo', async (_, amountText, walletName, cryloA
   try {
     const runtime = await getNexusRuntimeConfig();
     const provider = runtime.provider;
-
-    const wallet = loadBoundNexusWallet(
-      walletName,
-      cryloAddress
-    ).connect(provider);
-
-    const bridgeArtifact = require('./src/abis/BridgeManager.json');
-
-    const bridge = new ethers.Contract(
-      runtime.contracts.BridgeManager,
-      bridgeArtifact.abi,
-      wallet
-    );
-
+    const wallet = loadBoundNexusWallet(walletName, cryloAddress).connect(provider);
+    if (typeof cryloAddress !== 'string' ||
+        cryloAddress.length < 50 || cryloAddress.length > 128) {
+      throw new Error('A valid private CryLo destination is required');
+    }
     const amount = parseWcryloUnits(amountText);
+    if (amount <= 0n) throw new Error('Invalid reverse bridge amount');
+
+    const burnId = ethers.hexlify(ethers.randomBytes(32));
+    const salt = ethers.hexlify(ethers.randomBytes(32));
+    const fields = { chainId: runtime.chainId,
+      bridgeManager: runtime.contracts.BridgeManager, burnId,
+      nexusAddress: wallet.address, amountAtomic: amount.toString(),
+      cryloAddress, salt };
+    const commitment = privateReleaseCommitment(fields);
+    const signature = await wallet.signMessage(ethers.getBytes(commitment));
+
+    // Store the owner-signed private payout intent before any public burn.
+    const response = await fetch(`${bridgeApiEndpoint()}/bridge/outbound-intent`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        burnId, nexusAddress: wallet.address,
+        amountAtomic: amount.toString(), cryloAddress, salt, signature
+      })
+    });
+    const raw = await response.text();
+    let privateIntent;
+    try { privateIntent = JSON.parse(raw); }
+    catch (_) { throw new Error('Private bridge service returned invalid JSON; no burn submitted'); }
+    if (!response.ok || !privateIntent?.ok ||
+        privateIntent.burnId?.toLowerCase() !== burnId.toLowerCase() ||
+        privateIntent.destinationCommitment?.toLowerCase() !== commitment.toLowerCase()) {
+      throw new Error('Private payout intent could not be verified; no burn submitted');
+    }
+
+    const bridgeArtifact = require('./src/abis/BridgeManagerCanonical5546.json');
+    const bridge = new ethers.Contract(
+      runtime.contracts.BridgeManager, bridgeArtifact.abi, wallet
+    );
     const nonce = await provider.getTransactionCount(wallet.address, 'pending');
-
-    const burnId = ethers.keccak256(
-      ethers.solidityPacked(
-        ['address', 'string', 'uint256', 'uint256'],
-        [
-          wallet.address,
-          cryloAddress,
-          amount,
-          BigInt(Date.now())
-        ]
-      )
-    );
-
-    const tx = await bridge.burnForCryLo(
-      burnId,
-      cryloAddress,
-      amount,
-      { nonce }
-    );
-
+    const tx = await bridge.burnForCryLo(burnId, commitment, amount, { nonce });
     const receipt = await tx.wait();
-
-    return {
-      ok: true,
-      txHash: tx.hash,
-      blockNumber: receipt.blockNumber,
-      burnId
-    };
+    if (!receipt || receipt.status !== 1) throw new Error('Nexus burn was not confirmed');
+    return { ok: true, txHash: tx.hash, blockNumber: receipt.blockNumber, burnId };
   } catch (e) {
-    return {
-      ok: false,
-      error: e.shortMessage || e.reason || e.message
-    };
+    return { ok: false, error: e.shortMessage || e.reason || e.message };
   }
 });
-
 
 secureIpcHandle('bridge-request', async (_, payload) => {
   try {
@@ -1372,21 +1435,17 @@ secureIpcHandle('bridge-status', async (_, paymentId) => {
 
 secureIpcHandle('bridge-release-status', async (_, nexusTxHash) => {
   try {
-    const res = await fetch(`${BRIDGE_API_URL}/bridge/release-status/${encodeURIComponent(nexusTxHash)}`);
-    const text = await res.text();
-    let data;
-    try { data = JSON.parse(text); } catch (_) { data = { error: text }; }
-
-    if (!res.ok) {
-      return { ok: false, error: data.error || text || `HTTP ${res.status}` };
+    await getNexusRuntimeConfig();
+    const res = await fetch(`${bridgeApiEndpoint()}/bridge/release-status/${encodeURIComponent(nexusTxHash)}`);
+    const data = await res.json();
+    if (!res.ok || !data?.ok) {
+      return { ok: false, error: data?.error || `Release status HTTP ${res.status}` };
     }
-
-    return { ok: true, ...data };
+    return { ok: true, status: data.status };
   } catch (e) {
     return { ok: false, error: e.message };
   }
 });
-
 
 secureIpcHandle('nexus-wcrylo-balance', async (_, linkedAddress) => {
   try {
@@ -1457,15 +1516,15 @@ secureIpcHandle('nexus-pending-rewards', async (_, linkedAddress) => {
     }
 
     const runtime = await getNexusRuntimeConfig();
-    const stakingArtifact = require('./src/abis/CryLoStaking.json');
+    const vaultArtifact = require('./src/abis/RewardVault.json');
 
-    const staking = new ethers.Contract(
-      runtime.contracts.Staking,
-      stakingArtifact.abi,
+    const vault = new ethers.Contract(
+      runtime.contracts.RewardVault,
+      vaultArtifact.abi,
       runtime.provider
     );
 
-    const rewards = await staking.pendingRewards(linkedAddress);
+    const rewards = await vault.pendingRewards(linkedAddress);
 
     return {
       ok: true,
@@ -1484,15 +1543,15 @@ secureIpcHandle('nexus-claim-rewards', async (_, walletName, cryloAddress) => {
       cryloAddress
     ).connect(runtime.provider);
 
-    const stakingArtifact = require('./src/abis/CryLoStaking.json');
+    const vaultArtifact = require('./src/abis/RewardVault.json');
 
-    const staking = new ethers.Contract(
-      runtime.contracts.Staking,
-      stakingArtifact.abi,
+    const vault = new ethers.Contract(
+      runtime.contracts.RewardVault,
+      vaultArtifact.abi,
       wallet
     );
 
-    const tx = await staking.claimRewards();
+    const tx = await vault.claim();
     const receipt = await tx.wait();
 
     return {
@@ -5835,96 +5894,80 @@ secureIpcHandle('nexus-transactions', async (_, linkedAddress) => {
     ]);
 
     const gasIface = new ethers.Interface([
-      'event DailyGasClaimed(address indexed wallet,uint256 amount)',
-      'event GasPurchased(address indexed wallet,uint256 wcryloAmount,uint256 nativeGasAmount)',
+      'event GasClaimed(uint256 indexed epochId,address indexed wallet,uint256 amount)',
+      'event GasPurchased(address indexed wallet,uint256 wCryLoAmount,uint256 cryloGasAmount)',
       'event StarterGasSent(address indexed wallet,uint256 amount)'
     ]);
-
     const stakingIface = new ethers.Interface([
       'event Staked(address indexed user,uint256 amount)',
-      'event Unstaked(address indexed user,uint256 amount)',
-      'event RewardsClaimed(address indexed user,uint256 amount)',
-      'event OperatorRegistered(address indexed user)',
-      'event ValidatorRegistered(address indexed user)'
+      'event Unstaked(address indexed user,uint256 amount)'
     ]);
-
+    const nodeIface = new ethers.Interface([
+      'event NodeRegistered(address indexed account,uint8 tier,uint256 amount)',
+      'event NodeUnregistered(address indexed account,uint256 amount)',
+      'event NodeActivationRenewed(address indexed account,uint64 activatedAt,uint64 expiresAt)'
+    ]);
+    const rewardIface = new ethers.Interface([
+      'event RewardClaimed(address indexed account,uint256 amount)'
+    ]);
     const zeroTopicUser = ethers.zeroPadValue(user, 32);
-
     const logs = [];
-
     async function safeLogs(filter, parser, label) {
       try {
-        const got = await provider.getLogs(filter);
-        for (const log of got) {
-          try {
-            const parsed = parser.parseLog(log);
-            logs.push({ log, parsed, label });
-          } catch (_) {}
+        const found = await provider.getLogs(filter);
+        for (const log of found) {
+          try { logs.push({ log, parsed: parser.parseLog(log), label }); }
+          catch (_) {}
         }
-      } catch (_) {}
+      } catch (error) {
+        console.warn('Nexus history query unavailable for', label, error?.message);
+      }
     }
 
     await safeLogs({
-      address: wcrylo,
-      fromBlock,
-      toBlock: latest,
+      address: wcrylo, fromBlock, toBlock: latest,
       topics: [erc20Iface.getEvent('Transfer').topicHash, zeroTopicUser]
     }, erc20Iface, 'wCryLo Sent');
-
     await safeLogs({
-      address: wcrylo,
-      fromBlock,
-      toBlock: latest,
+      address: wcrylo, fromBlock, toBlock: latest,
       topics: [erc20Iface.getEvent('Transfer').topicHash, null, zeroTopicUser]
     }, erc20Iface, 'wCryLo Received');
 
-    for (const eventName of ['DailyGasClaimed', 'GasPurchased', 'StarterGasSent']) {
-      await safeLogs({
-        address: gasManager,
-        fromBlock,
-        toBlock: latest,
+    for (const eventName of ['GasPurchased', 'StarterGasSent']) {
+      await safeLogs({ address: gasManager, fromBlock, toBlock: latest,
         topics: [gasIface.getEvent(eventName).topicHash, zeroTopicUser]
       }, gasIface, eventName);
     }
+    await safeLogs({address:gasManager,fromBlock,toBlock:latest,
+      topics:[gasIface.getEvent('GasClaimed').topicHash,null,zeroTopicUser]
+    },gasIface,'GasClaimed');
 
-    for (const eventName of ['Staked', 'Unstaked', 'RewardsClaimed']) {
-      await safeLogs({
-        address: staking,
-        fromBlock,
-        toBlock: latest,
+    for (const eventName of ['Staked', 'Unstaked']) {
+      await safeLogs({ address: staking, fromBlock, toBlock: latest,
         topics: [stakingIface.getEvent(eventName).topicHash, zeroTopicUser]
       }, stakingIface, eventName);
     }
-
-    for (const eventName of ['OperatorRegistered', 'ValidatorRegistered', 'RewardsClaimed']) {
-      await safeLogs({
-        address: nodeStaking,
-        fromBlock,
-        toBlock: latest,
-        topics: [stakingIface.getEvent(eventName).topicHash, zeroTopicUser]
-      }, stakingIface, eventName);
+    for (const eventName of ['NodeRegistered','NodeUnregistered','NodeActivationRenewed']) {
+      await safeLogs({ address: nodeStaking, fromBlock, toBlock: latest,
+        topics: [nodeIface.getEvent(eventName).topicHash, zeroTopicUser]
+      }, nodeIface, eventName);
+    }
+    if (contracts.RewardVault) {
+      await safeLogs({address:contracts.RewardVault,fromBlock,toBlock:latest,
+        topics:[rewardIface.getEvent('RewardClaimed').topicHash,zeroTopicUser]
+      },rewardIface,'RewardClaimed');
     }
 
-
-    const bridge = contracts.BridgeManager;
     const bridgeIface = new ethers.Interface([
-      'event MintedFromCryLo(bytes32 indexed depositId,address indexed to,uint256 amount)',
-      'event BurnedForCryLo(address indexed from,string cryloAddress,uint256 amount,uint256 indexed nonce)'
+      'event MintedFromCryLo(bytes32 indexed depositId,address indexed to,uint256 amount,uint8 intent)',
+      'event BurnedForCryLo(bytes32 indexed burnId,address indexed from,string cryloAddress,uint256 amount)',
+      'event CryLoReleaseCompleted(bytes32 indexed burnId,address indexed nexusAddress,string cryloAddress,uint256 amount,string cryloTxHash)'
     ]);
-
-    await safeLogs({
-      address: bridge,
-      fromBlock,
-      toBlock: latest,
-      topics: [bridgeIface.getEvent('MintedFromCryLo').topicHash, null, zeroTopicUser]
-    }, bridgeIface, 'Bridge Minted');
-
-    await safeLogs({
-      address: bridge,
-      fromBlock,
-      toBlock: latest,
-      topics: [bridgeIface.getEvent('BurnedForCryLo').topicHash, zeroTopicUser]
-    }, bridgeIface, 'Bridge Burned');
+    for (const eventName of ['MintedFromCryLo','BurnedForCryLo','CryLoReleaseCompleted']) {
+      await safeLogs({address:contracts.BridgeManager,fromBlock,toBlock:latest,
+        topics:[bridgeIface.getEvent(eventName).topicHash,null,zeroTopicUser]
+      },bridgeIface,eventName);
+    }
 
     const txs = [];
 
@@ -5935,19 +5978,19 @@ secureIpcHandle('nexus-transactions', async (_, linkedAddress) => {
 
       if (p.name === 'Transfer') {
         amount = formatWcryloUnits(p.args.value) + ' wCryLo';
-      } else if (p.name === 'MintedFromCryLo' || p.name === 'BurnedForCryLo') {
+      } else if (['MintedFromCryLo', 'BurnedForCryLo', 'CryLoReleaseCompleted'].includes(p.name)) {
         amount = formatWcryloUnits(p.args.amount) + ' wCryLo';
       } else if (p.args.amount != null) {
-        if (p.name === 'DailyGasClaimed' || p.name === 'StarterGasSent') {
+        if (p.name === 'GasClaimed' || p.name === 'StarterGasSent') {
           amount = formatNexusGasUnits(p.args.amount) + ' CRYLO';
         } else {
           amount = formatWcryloUnits(p.args.amount) + ' wCryLo';
         }
-      } else if (p.args.wcryloAmount != null) {
+      } else if (p.args.wCryLoAmount != null) {
         amount =
-          formatWcryloUnits(p.args.wcryloAmount) +
+          formatWcryloUnits(p.args.wCryLoAmount) +
           ' wCryLo → ' +
-          formatNexusGasUnits(p.args.nativeGasAmount) +
+          formatNexusGasUnits(p.args.cryloGasAmount) +
           ' CRYLO';
       }
 

@@ -1,0 +1,136 @@
+{
+  "contractName": "BridgeManagerCanonical5546",
+  "description": "Existing locked bridge ABI only. The string is an opaque private commitment, never a public CryLo address.",
+  "abi": [
+    {
+      "type": "function",
+      "name": "burnForCryLo",
+      "stateMutability": "nonpayable",
+      "inputs": [
+        {
+          "name": "burnId",
+          "type": "bytes32"
+        },
+        {
+          "name": "cryloAddress",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "uint256"
+        }
+      ],
+      "outputs": []
+    },
+    {
+      "type": "function",
+      "name": "bridgeLedger",
+      "stateMutability": "view",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address"
+        }
+      ]
+    },
+    {
+      "type": "function",
+      "name": "wCryLo",
+      "stateMutability": "view",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "",
+          "type": "address"
+        }
+      ]
+    },
+    {
+      "type": "event",
+      "name": "MintedFromCryLo",
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "name": "depositId",
+          "type": "bytes32"
+        },
+        {
+          "indexed": true,
+          "name": "to",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "name": "amount",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "name": "intent",
+          "type": "uint8"
+        }
+      ]
+    },
+    {
+      "type": "event",
+      "name": "BurnedForCryLo",
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "name": "burnId",
+          "type": "bytes32"
+        },
+        {
+          "indexed": true,
+          "name": "from",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "name": "cryloAddress",
+          "type": "string"
+        },
+        {
+          "indexed": false,
+          "name": "amount",
+          "type": "uint256"
+        }
+      ]
+    },
+    {
+      "type": "event",
+      "name": "CryLoReleaseCompleted",
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "name": "burnId",
+          "type": "bytes32"
+        },
+        {
+          "indexed": true,
+          "name": "nexusAddress",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "name": "cryloAddress",
+          "type": "string"
+        },
+        {
+          "indexed": false,
+          "name": "amount",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "name": "cryloTxHash",
+          "type": "string"
+        }
+      ]
+    }
+  ]
+}
