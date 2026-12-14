@@ -38,24 +38,26 @@ async function assertNodeServiceMayStart({
 
   const delegation = authorization.delegation;
 
-  if (
-    authorization.version !== 1 ||
-    delegation?.version !== 1 ||
-    delegation.purpose !== 'operator-heartbeat' ||
-    delegation.chainId !== 5546 ||
-    delegation.nodeId !== config.nodeIdentity?.publicId ||
-    ethers.getAddress(delegation.operatorAddress) !==
-      operatorAddress
-  ) {
-    throw new Error('Node authorization identity mismatch');
+  let recovered;
+  if (config.tier === 'Validator') {
+    if (authorization.version !== 2 ||
+        delegation?.nodeId !== config.nodeIdentity?.publicId ||
+        ethers.getAddress(delegation.validatorAddress) !== operatorAddress) {
+      throw new Error('Node authorization identity mismatch');
+    }
+    const typed = require('./validator-reward-authorization').typedDataFor(delegation);
+    recovered = ethers.getAddress(ethers.verifyTypedData(typed.domain, typed.types,
+      typed.value, authorization.delegationSignature));
+  } else {
+    if (authorization.version !== 1 || delegation?.version !== 1 ||
+        delegation.purpose !== 'operator-heartbeat' || delegation.chainId !== 5546 ||
+        delegation.nodeId !== config.nodeIdentity?.publicId ||
+        ethers.getAddress(delegation.operatorAddress) !== operatorAddress) {
+      throw new Error('Node authorization identity mismatch');
+    }
+    recovered = ethers.getAddress(ethers.verifyMessage(JSON.stringify(delegation),
+      authorization.delegationSignature));
   }
-
-  const recovered = ethers.getAddress(
-    ethers.verifyMessage(
-      JSON.stringify(delegation),
-      authorization.delegationSignature
-    )
-  );
 
   if (recovered !== operatorAddress) {
     throw new Error('Invalid node authorization signature');

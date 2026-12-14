@@ -4722,9 +4722,11 @@ async function authorizeNexusOperator() {
     }
 
     alert(
-      (renewal
-        ? 'Node renewal staged. The existing session remains active.\n\n'
-        : 'Node authorized for 72 hours.\n\n') +
+      (result.status === 'RECOVERED'
+        ? (result.serviceRestarted ? 'Node authorized for 72 hours and restarted.\n\n' : 'Node authorized for 72 hours. Start the Node Service to resume.\n\n')
+        : renewal
+          ? 'Node renewal staged. The existing session remains active.\n\n'
+          : 'Node authorized for 72 hours.\n\n') +
       `Expires: ${new Date(
         result.expiresAt
       ).toLocaleString()}`

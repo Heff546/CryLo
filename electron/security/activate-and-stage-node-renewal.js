@@ -17,9 +17,12 @@ const {
 const ACTIVATION_ABI = [
   'function activateNode()',
   'function nodeTier(address) view returns (uint8)',
+  'function isNodeRewardActiveAt(address,uint64) view returns (bool)',
   'function getNodeActivationAt(address,uint64) view returns (uint64,uint64)',
   'event NodeActivationRenewed(address indexed account,uint64 activatedAt,uint64 expiresAt)'
 ];
+
+const { inspectExpiredSession } = require('./expired-node-recovery');
 
 const inFlight = new Set();
 
@@ -77,7 +80,8 @@ async function activateAndStageNodeRenewal({
   activeKeyPath,
   requestConfirmation,
   activationContract,
-  clock = Date.now
+  clock = Date.now,
+  stopForExpiredRecovery
 }) {
   if (
     !provider ||
@@ -252,8 +256,27 @@ async function activateAndStageNodeRenewal({
   inFlight.add(root);
 
   try {
-    // Recheck before presenting the confirmation.
+    // Expired recovery must never submit a transaction while the old
+    // session is active or pending. The caller stops the service only
+    // after explicit user consent.
     assertNoPending(root, tier);
+    const recovery = typeof stopForExpiredRecovery === 'function' ? {
+      directory: root, tier, owner, nodeId, nodeStaking: canonical,
+      finalizationContract, activeAuthorizationPath: authPath, activeKeyPath: keyPath
+    } : null;
+    let previous;
+    async function checkExpiredRecovery() {
+      const nowMs = clock();
+      const checked = inspectExpiredSession({ ...recovery, nowMs });
+      const now = Math.floor(nowMs / 1000);
+      const activation = await contract.getNodeActivationAt(owner, now);
+      if (BigInt(activation[1]) > BigInt(now) ||
+          await contract.isNodeRewardActiveAt(owner, now) !== false) {
+        throw new Error('On-chain authorization has not expired');
+      }
+      return checked;
+    }
+    if (recovery) previous = await checkExpiredRecovery();
 
     const confirmed = await requestConfirmation(
       Object.freeze({
@@ -275,6 +298,13 @@ async function activateAndStageNodeRenewal({
     // No second transaction if another operation staged
     // credentials while the confirmation dialog was open.
     assertNoPending(root, tier);
+    if (recovery) {
+      if (await stopForExpiredRecovery() !== true) throw new Error('Node Service is not stopped');
+      const checked = await checkExpiredRecovery();
+      if (JSON.stringify(checked) !== JSON.stringify(previous)) {
+        throw new Error('Expired credentials changed during confirmation');
+      }
+    }
 
     const tx = await contract.activateNode();
 
@@ -318,7 +348,8 @@ async function activateAndStageNodeRenewal({
           finalizationContract,
           activeAuthorizationPath: authPath,
           activeKeyPath: keyPath,
-          nowMs: clock()
+          nowMs: clock(),
+          expiredRecovery: recovery ? { recovery, previous } : null
         });
 
       return Object.freeze({

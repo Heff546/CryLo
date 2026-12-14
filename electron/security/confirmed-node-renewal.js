@@ -25,6 +25,8 @@ const {
   stageValidatorRenewal
 } = require('./validator-renewal-staging');
 
+const { commitExpiredSession } = require('./expired-node-recovery');
+
 async function stageFromConfirmedActivation({
   provider,
   checkpointContract,
@@ -37,7 +39,8 @@ async function stageFromConfirmedActivation({
   finalizationContract,
   activeAuthorizationPath,
   activeKeyPath,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  expiredRecovery = null
 }) {
   if (
     tier !== 'Operator' &&
@@ -126,7 +129,9 @@ async function stageFromConfirmedActivation({
       createdAt: issuedAt
     };
 
-    const staged = stageNodeRenewal({
+    const staged = expiredRecovery ? commitExpiredSession({
+      ...expiredRecovery, checkpoint, authorization, signingKey: session.privateKey, nowMs
+    }) : stageNodeRenewal({
       directory,
       walletAddress: owner,
       expectedNodeId: nodeId,
@@ -139,7 +144,7 @@ async function stageFromConfirmedActivation({
     return Object.freeze({
       // stageNodeRenewal throws if staging fails.
       // Normalize its successful result for Electron.
-      status: 'STAGED',
+      status: expiredRecovery ? 'RECOVERED' : 'STAGED',
       tier,
       walletAddress: owner,
       sessionAddress: session.address,
@@ -178,7 +183,10 @@ async function stageFromConfirmedActivation({
       sessionWallet: session
     });
 
-  const staged = stageValidatorRenewal({
+  const staged = expiredRecovery ? commitExpiredSession({
+    ...expiredRecovery, checkpoint, authorization: signed.authorization,
+    signingKey: signed.sessionPrivateKey, nowMs
+  }) : stageValidatorRenewal({
     directory,
     activeAuthorizationPath,
     activeKeyPath,

@@ -3713,6 +3713,75 @@ async function installBundledOperatorRuntime() {
   };
 }
 
+function resolveNodeCredentials(paths, tier) {
+  // Use the existing runtime's committed-session
+  // resolver for both initial and renewed sessions.
+  const storeLocations = [
+    path.join(
+      process.resourcesPath,
+      'operator-runtime',
+      'src',
+      'evidence',
+      'renewal-session-store.js'
+    ),
+    path.join(
+      __dirname,
+      '..',
+      'node-operator',
+      'runtime',
+      'src',
+      'evidence',
+      'renewal-session-store.js'
+    )
+  ];
+
+  const storeFile = storeLocations.find(
+    candidate => fs.existsSync(candidate)
+  );
+
+  if (!storeFile) {
+    throw new Error(
+      'Bundled Node Service session resolver unavailable'
+    );
+  }
+
+  const {
+    resolveSelectedSession
+  } = require(storeFile);
+
+  const defaultAuthorizationPath =
+    tier === 'Operator'
+      ? paths.authorization
+      : (
+          process.env
+            .CRYLONEXUS_VALIDATOR_REWARD_APPROVAL_AUTHORIZATION_FILE ||
+          path.join(
+            paths.directory,
+            'validator-reward-approval-authorization.json'
+          )
+        );
+
+  const defaultSigningKeyPath =
+    tier === 'Operator'
+      ? paths.signingKey
+      : (
+          process.env
+            .CRYLONEXUS_VALIDATOR_SESSION_KEY_FILE ||
+          path.join(
+            paths.directory,
+            'validator-session.key'
+          )
+        );
+
+  return resolveSelectedSession({
+    directory: paths.directory,
+    tier,
+    defaultAuthorizationPath,
+    defaultSigningKeyPath
+  });
+
+}
+
 async function controlOperatorService(action) {
   const supportedActions = new Set([
     'start',
@@ -3744,8 +3813,8 @@ async function controlOperatorService(action) {
     const configResult =
       readJsonFileSafe(nodePaths.config);
 
-    const authorizationResult =
-      readJsonFileSafe(nodePaths.authorization);
+    const selected = resolveNodeCredentials(nodePaths, configResult.data?.tier);
+    const authorizationResult = readJsonFileSafe(selected.authorizationPath);
 
     if (
       !configResult.data ||
@@ -3790,7 +3859,7 @@ async function controlOperatorService(action) {
       `${domain}/${OPERATOR_LAUNCHD_LABEL}`;
 
     if (action === 'stop') {
-      if (currentStatus.running) {
+      if (currentStatus.loaded) {
         const result = await runLocalCommand(
           'launchctl',
           ['bootout', serviceTarget],
@@ -4320,7 +4389,7 @@ function writePrivateTextAtomic(filePath, value) {
   }
 }
 
-function readOperatorAuthorization(filePath, expectedAddress) {
+function readOperatorAuthorization(filePath, expectedAddress, tier = 'Operator') {
   const result = readJsonFileSafe(filePath);
 
   if (!result.exists) {
@@ -4353,14 +4422,10 @@ function readOperatorAuthorization(filePath, expectedAddress) {
   const expiresMs =
     Date.parse(authorization.delegation?.expiresAt || '');
 
-  const addressMatches =
-    ethers.isAddress(expectedAddress) &&
-    ethers.isAddress(
-      authorization.delegation?.operatorAddress
-    ) &&
-    ethers.getAddress(
-      authorization.delegation.operatorAddress
-    ) === ethers.getAddress(expectedAddress);
+  const validator = tier === 'Validator';
+  const owner = validator ? authorization.delegation?.validatorAddress : authorization.delegation?.operatorAddress;
+  const addressMatches = ethers.isAddress(expectedAddress) && ethers.isAddress(owner) &&
+    ethers.getAddress(owner) === ethers.getAddress(expectedAddress);
 
   const validExpiration =
     Number.isFinite(expiresMs);
@@ -4377,9 +4442,8 @@ function readOperatorAuthorization(filePath, expectedAddress) {
     validExpiration && remainingSeconds === 0;
 
   const structurallyValid =
-    authorization.version === 1 &&
-    authorization.delegation?.purpose ===
-      'operator-heartbeat' &&
+    authorization.version === (validator ? 2 : 1) &&
+    authorization.delegation?.purpose === (validator ? 'validator-reward-approval' : 'operator-heartbeat') &&
     authorization.delegation?.chainId === 5546 &&
     ethers.isAddress(
       authorization.delegation?.sessionAddress
@@ -4967,10 +5031,8 @@ secureIpcHandle(
 
       const service = await readOperatorServiceStatus();
 
-      if (!service.installed || !service.running) {
-        throw new Error(
-          'The existing Node Service must be installed and running'
-        );
+      if (!service.installed) {
+        throw new Error('The existing Node Service must be installed');
       }
 
       const runtime = await getNexusRuntimeConfig();
@@ -5000,71 +5062,7 @@ secureIpcHandle(
         );
       }
 
-      // Use the existing runtime's committed-session
-      // resolver for both initial and renewed sessions.
-      const storeLocations = [
-        path.join(
-          process.resourcesPath,
-          'operator-runtime',
-          'src',
-          'evidence',
-          'renewal-session-store.js'
-        ),
-        path.join(
-          __dirname,
-          '..',
-          'node-operator',
-          'runtime',
-          'src',
-          'evidence',
-          'renewal-session-store.js'
-        )
-      ];
-
-      const storeFile = storeLocations.find(
-        candidate => fs.existsSync(candidate)
-      );
-
-      if (!storeFile) {
-        throw new Error(
-          'Bundled Node Service session resolver unavailable'
-        );
-      }
-
-      const {
-        resolveSelectedSession
-      } = require(storeFile);
-
-      const defaultAuthorizationPath =
-        tier === 'Operator'
-          ? paths.authorization
-          : (
-              process.env
-                .CRYLONEXUS_VALIDATOR_REWARD_APPROVAL_AUTHORIZATION_FILE ||
-              path.join(
-                paths.directory,
-                'validator-reward-approval-authorization.json'
-              )
-            );
-
-      const defaultSigningKeyPath =
-        tier === 'Operator'
-          ? paths.signingKey
-          : (
-              process.env
-                .CRYLONEXUS_VALIDATOR_SESSION_KEY_FILE ||
-              path.join(
-                paths.directory,
-                'validator-session.key'
-              )
-            );
-
-      const selected = resolveSelectedSession({
-        directory: paths.directory,
-        tier,
-        defaultAuthorizationPath,
-        defaultSigningKeyPath
-      });
+      const selected = resolveNodeCredentials(paths, tier);
 
       const authorizationPath =
         selected.authorizationPath;
@@ -5078,6 +5076,12 @@ secureIpcHandle(
         );
       }
 
+      const prior = readJsonFileSafe(authorizationPath);
+      const expires = Date.parse(prior.data?.delegation?.expiresAt);
+      const expiredRecovery = Number.isFinite(expires) && expires <= Date.now();
+      if (!expiredRecovery && !service.running) {
+        throw new Error('Start the existing Node Service before renewing active authorization');
+      }
       let finalizationContract;
 
       if (tier === 'Validator') {
@@ -5107,13 +5111,24 @@ secureIpcHandle(
           finalizationContract,
           activeAuthorizationPath: authorizationPath,
           activeKeyPath: signingKeyPath,
+          ...(expiredRecovery ? { stopForExpiredRecovery: async () => {
+            if (IS_LINUX && service.serviceScope !== 'user') {
+              throw new Error('Recovery requires the installed user Node Service');
+            }
+            await controlOperatorService('stop');
+            const stopped = await readOperatorServiceStatus();
+            return stopped.installed && !stopped.running && (IS_LINUX
+              ? stopped.serviceScope === 'user' && stopped.mainPid === '0' &&
+                ['inactive', 'failed'].includes(stopped.activeState)
+              : IS_MAC ? !stopped.loaded : stopped.subState === 'ready');
+          } } : {}),
 
           requestConfirmation: async details => {
             const confirmation =
               await dialog.showMessageBox(mainWindow, {
                 type: 'question',
                 buttons: [
-                  'Renew Node',
+                  expiredRecovery ? 'Authorize Node' : 'Renew Node',
                   'Cancel'
                 ],
                 defaultId: 1,
@@ -5123,9 +5138,9 @@ secureIpcHandle(
                   `Renew ${details.tier} activation for 72 hours?`,
                 detail:
                   'This submits a Nexus activation transaction. ' +
-                  'The current Node Service stays running. ' +
-                  'Replacement signing credentials are staged ' +
-                  'until the runtime completes its verified handoff.'
+                  (expiredRecovery
+                    ? 'The expired session is preserved and a fresh verified session is selected. The Node Service will restart.'
+                    : 'The current Node Service stays running. Replacement signing credentials are staged until the runtime completes its verified handoff.')
               });
 
             return confirmation.response === 0;
@@ -5140,10 +5155,11 @@ secureIpcHandle(
         };
       }
 
-      return {
-        ok: true,
-        ...staged
-      };
+      if (staged.status === 'RECOVERED') {
+        const restarted = await controlOperatorService('start');
+        return { ok: true, ...staged, serviceRestarted: restarted.service?.running === true };
+      }
+      return { ok: true, ...staged };
     } catch (error) {
       return {
         ok: false,
@@ -5168,11 +5184,15 @@ secureIpcHandle('nexus-operator-dashboard', async (_, linkedAddress) => {
     readJsonFileSafe(paths.localQualification);
   const service = await readOperatorServiceStatus();
 
-  const authorization =
-    readOperatorAuthorization(
-      paths.authorization,
-      linkedAddress
-    );
+  let authorization;
+  try {
+    const tier = configResult.data?.tier || 'Operator';
+    const selected = resolveNodeCredentials(paths, tier);
+    authorization = readOperatorAuthorization(selected.authorizationPath, linkedAddress, tier);
+  } catch (error) {
+    authorization = { exists: true, valid: false, expired: false,
+      status: 'Invalid Authorization', error: error.message, remainingSeconds: 0 };
+  }
 
   const now = Date.now();
   const statusUpdatedAt =
