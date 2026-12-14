@@ -40,5 +40,5 @@ jobs:
           node --check electron/main.js
           node --check electron/src/app.js
           node --check node-operator/runtime/src/main.js
-          (cd electron && node --test test/activate-and-stage-node-renewal.test.js test/confirmed-node-renewal.test.js test/node-renewal-staging.test.js test/validator-renewal-staging.test.js test/node-activation-checkpoint.test.js test/validator-reward-authorization.test.js test/node-center-*.test.js)
+          (cd electron && node --test test/activate-and-stage-node-renewal.test.js test/confirmed-node-renewal.test.js test/node-renewal-staging.test.js test/validator-renewal-staging.test.js test/node-activation-checkpoint.test.js test/validator-reward-authorization.test.js test/node-center-*.test.js test/private-v3-protocol-compatibility.test.js)
           npm test --prefix node-operator/runtime
