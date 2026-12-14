@@ -35,7 +35,7 @@ const iface = new Interface([
   'event NodeActivationRenewed(address indexed account,uint64 activatedAt,uint64 expiresAt)'
 ]);
 
-async function fixture(tier) {
+async function fixture(tier, expired = false) {
   const directory = fixtureStorage.mkdtempSync(
     path.join(os.tmpdir(), 'crylo-activate-renew-')
   );
@@ -50,7 +50,8 @@ async function fixture(tier) {
       tier,
       operatorAddress: owner.address,
       nodeIdentity: { publicId: nodeId },
-      contracts: { nodeStaking: NODE_STAKING }
+      contracts: { nodeStaking: NODE_STAKING },
+      service: { dataDirectory: directory }
     })
   );
 
@@ -68,7 +69,7 @@ async function fixture(tier) {
       : 'validator-session.key'
   );
 
-  const oldStart = NOW - 3600;
+  const oldStart = NOW - 3600 - (expired ? AUTH : 0);
 
   let authorization;
 
@@ -180,7 +181,10 @@ async function fixture(tier) {
       return tier === 'Operator' ? 1n : 2n;
     },
 
+    async isNodeRewardActiveAt() { return !expired || sendCount > 0; },
+
     async getNodeActivationAt() {
+      if (expired && sendCount === 0) return [BigInt(oldStart), BigInt(oldStart + AUTH)];
       return [
         BigInt(START),
         BigInt(START + AUTH)
@@ -343,3 +347,81 @@ for (const tier of ['Operator', 'Validator']) {
     }
   );
 }
+
+for (const tier of ['Operator', 'Validator']) {
+  test(`${tier}: expired session recovery atomically selects a new verified credential`, async () => {
+    const f = await fixture(tier, true);
+    try {
+      const oldAuth = fs.readFileSync(f.authPath);
+      const oldKey = fs.readFileSync(f.keyPath);
+      let stops = 0;
+      const result = await activateAndStageNodeRenewal({
+        ...f.options, stopForExpiredRecovery: async () => { stops++; return true; }
+      });
+      assert.equal(result.status, 'RECOVERED');
+      assert.equal(f.sendCount(), 1);
+      assert.equal(f.confirmationsWaited(), 2);
+      assert.equal(stops, 1);
+      const { resolveSelectedSession } = require('../../node-operator/runtime/src/evidence/renewal-session-store');
+      const selected = resolveSelectedSession({
+        directory: f.directory, tier,
+        defaultAuthorizationPath: f.authPath, defaultSigningKeyPath: f.keyPath
+      });
+      assert.equal(selected.selected, true);
+      assert.equal(selected.sessionAddress, result.sessionAddress);
+      const auth = JSON.parse(fs.readFileSync(selected.authorizationPath, 'utf8'));
+      const key = new Wallet(fs.readFileSync(selected.signingKeyPath, 'utf8').trim());
+      assert.equal(key.address, result.sessionAddress);
+      assert.equal(auth.delegation.expiresAt, result.expiresAt);
+      assert.equal(auth.delegation.issuedAt, result.issuedAt);
+      assert.deepEqual(fs.readFileSync(f.authPath), oldAuth);
+      assert.deepEqual(fs.readFileSync(f.keyPath), oldKey);
+      assert.equal(fs.existsSync(path.join(f.directory, tier === 'Operator' ?
+        'pending-renewal' : 'pending-validator-renewal')), false);
+      assert.equal(Object.hasOwn(result, 'sessionPrivateKey'), false);
+      await assert.rejects(activateAndStageNodeRenewal({
+        ...f.options, stopForExpiredRecovery: async () => true
+      }), /selection changed|has not expired/);
+      assert.equal(f.sendCount(), 1);
+    } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
+  });
+
+  for (const scenario of ['cancel', 'service not stopped', 'active checkpoint', 'pending', 'wrong key', 'active local credentials']) {
+    test(`${tier}: recovery refuses ${scenario} before sending a transaction`, async () => {
+      const f = await fixture(tier, scenario !== 'active local credentials');
+      try {
+        let stops = 0;
+        const opts = { ...f.options, stopForExpiredRecovery: async () => { stops++; return scenario !== 'service not stopped'; } };
+        if (scenario === 'cancel') opts.requestConfirmation = async () => false;
+        if (scenario === 'active checkpoint') opts.activationContract.isNodeRewardActiveAt = async () => true;
+        if (scenario === 'pending') fixtureStorage.mkdirSync(path.join(f.directory,
+          tier === 'Operator' ? 'pending-renewal' : 'pending-validator-renewal'), { mode: 0o700 });
+        if (scenario === 'wrong key') fs.writeFileSync(f.keyPath, Wallet.createRandom().privateKey);
+        if (scenario === 'cancel') {
+          assert.equal((await activateAndStageNodeRenewal(opts)).status, 'CANCELLED');
+          assert.equal(stops, 0);
+        } else {
+          await assert.rejects(activateAndStageNodeRenewal(opts));
+        }
+        assert.equal(f.sendCount(), 0);
+        assert.equal(fs.existsSync(path.join(f.directory, 'active-' + tier.toLowerCase() + '-session.json')), false);
+      } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
+    });
+  }
+}
+
+test('Operator: recovery preserves unfinished peer windows and sends no transaction', async () => {
+  const f = await fixture('Operator', true);
+  try {
+    const dir = path.join(f.directory, 'verification');
+    fixtureStorage.mkdirSync(dir, { mode: 0o700 });
+    const peer = path.join(dir, 'operator-peer-windows.json');
+    const contents = JSON.stringify({ version: 2, peers: { unfinished: {} }, finalized: [] });
+    fixtureStorage.writeFileSync(peer, contents, { mode: 0o600 });
+    await assert.rejects(activateAndStageNodeRenewal({
+      ...f.options, stopForExpiredRecovery: async () => true
+    }), /Unfinished peer windows/);
+    assert.equal(f.sendCount(), 0);
+    assert.equal(fs.readFileSync(peer, 'utf8'), contents);
+  } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
+});
