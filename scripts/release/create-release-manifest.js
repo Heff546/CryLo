@@ -286,6 +286,11 @@ artifacts.sort((left, right) =>
   )
 );
 
+const gitBranch = git(['branch', '--show-current']);
+if (!gitBranch) {
+  fail('Official release manifests must be generated from a named Git branch, not a detached HEAD.');
+}
+
 const now = new Date();
 
 const manifest = {
@@ -296,7 +301,7 @@ const manifest = {
   releaseTag,
   releaseSequence,
   gitCommit: git(['rev-parse', 'HEAD']),
-  gitBranch: git(['branch', '--show-current']),
+  gitBranch,
   createdUtc: now.toISOString(),
   signatureAlgorithm: 'Ed25519',
   hashAlgorithm: 'SHA-256',
