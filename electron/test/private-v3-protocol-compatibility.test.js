@@ -88,3 +88,15 @@ test('Electron Private V3 pins the original Nexus 5546 genesis and canonical HTT
  assert.match(main,/data\.cryloL1Network !== NEXUS_PROFILE\.l1Network/);
  assert.doesNotMatch(main,/http:\/\/34\.19\.201\.107\/crylonexus-api/);
 });
+
+test('outbound custody denial is handled before parsing or submitting a burn',()=>{
+ const start=main.indexOf("secureIpcHandle('nexus-burn-for-crylo'");
+ const end=main.indexOf("secureIpcHandle('bridge-request'",start);
+ const section=main.slice(start,end);
+ const denial=section.indexOf('if (response.status === 403 || response.status === 503)');
+ assert.ok(denial>=0);
+ assert.ok(denial<section.indexOf('JSON.parse(raw)'));
+ assert.ok(denial<section.indexOf('bridge.burnForCryLo('));
+ assert.match(section,/throw new Error\('Outbound bridge temporarily unavailable\. No burn submitted\.'\)/);
+ assert.match(section,/privateIntent\?\.ok/);
+});

@@ -1324,6 +1324,11 @@ secureIpcHandle('nexus-burn-for-crylo', async (_, amountText, walletName, cryloA
         amountAtomic: amount.toString(), cryloAddress, salt, signature
       })
     });
+    // The custody perimeter deliberately blocks outbound intents until protected payouts are ready.
+    // Treat denial as unavailable, never as permission to burn or as a malformed success.
+    if (response.status === 403 || response.status === 503) {
+      throw new Error('Outbound bridge temporarily unavailable. No burn submitted.');
+    }
     const raw = await response.text();
     let privateIntent;
     try { privateIntent = JSON.parse(raw); }
