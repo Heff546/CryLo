@@ -67,7 +67,7 @@ test('Private V3 history matches privacy-safe bridge, gas and node events',()=>{
  assert.doesNotMatch(main,/event DailyGasClaimed\(/);
 });
 
-test('Electron Private V3 pins the original Nexus 5546 genesis and keeps the bridge disabled pending migration',()=>{
+test('Electron Private V3 pins the original Nexus 5546 genesis and canonical HTTPS bridge endpoint',()=>{
  assert.equal(profile.network,'testnet');
  assert.equal(profile.l1Network,'testnet');
  assert.equal(profile.bridgePrivacyVersion,'private-v3-canonical');
@@ -78,7 +78,9 @@ test('Electron Private V3 pins the original Nexus 5546 genesis and keeps the bri
  assert.match(main,/BridgeManagerCanonical5546\.json/);
  assert.equal(profile.chainId,5546);
  assert.equal(profile.genesisHash,'0x16c03e3e40a1c648e85df92d3ddc8ffae9b584d69d204a37933a46fc68f3f175');
- assert.equal(profile.bridgeApiUrl,'');
+ assert.equal(profile.bridgeApiUrl,'https://rpc.crylo.network/crylonexus-canonical-api');
+ assert.match(main,/const BRIDGE_API_URL = process\.env\.CRYLONEXUS_API_URL \|\| NEXUS_PROFILE\.bridgeApiUrl;/);
+ assert.match(main,/requireBridgeApiUrl\(BRIDGE_API_URL\)/);
  assert.match(main,/assertPinnedTestnetNexusProfile\(\)/);
  assert.match(main,/NEXUS_PROFILE\.chainId !== 5546/);
  assert.match(main,/genesis\.hash\.toLowerCase\(\)/);
