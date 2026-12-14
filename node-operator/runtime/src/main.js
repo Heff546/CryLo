@@ -1856,6 +1856,12 @@ process.on('unhandledRejection', error => {
 });
 
 run().catch(error => {
+  // Expiration is an intentional fail-closed stop, not a crash to retry.
+  if (error?.code === 'NODE_AUTHORIZATION_EXPIRED') {
+    log('info', 'node-authorization-expired', { error: error.message });
+    process.exitCode = 0;
+    return;
+  }
   log('error', 'operator-start-failed', {
     error: error.message
   });

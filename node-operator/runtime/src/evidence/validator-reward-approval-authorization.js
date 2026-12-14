@@ -183,9 +183,9 @@ function verifyValidatorRewardApprovalAuthorization({
     typed.expiresAt * 1000 <=
     nowMs
   ) {
-    throw new Error(
-      'Validator reward approval authorization has expired'
-    );
+    const error = new Error('Validator reward approval authorization has expired');
+    error.code = 'NODE_AUTHORIZATION_EXPIRED';
+    throw error;
   }
 
   const delegationSignature =

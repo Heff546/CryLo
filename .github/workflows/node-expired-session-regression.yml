@@ -1,0 +1,44 @@
+name: Expired node session regression (no release)
+on:
+  push:
+    branches: [fix/node-expired-session-recovery]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recovery:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.21.0
+      - name: Install pinned test dependencies only
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global --no-audit --no-fund --ignore-scripts npm@12.1.0
+          npm ci --prefix electron --ignore-scripts --no-audit --no-fund
+          npm ci --prefix node-operator/runtime --ignore-scripts --no-audit --no-fund
+      - name: Verify modified entrypoints and run recovery regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = macOS ]; then
+            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          elif [ "$RUNNER_OS" = Windows ]; then
+            export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
+            export TMP="$TEMP"
+          fi
+          node --check electron/main.js
+          node --check electron/src/app.js
+          node --check node-operator/runtime/src/main.js
+          (cd electron && node --test test/activate-and-stage-node-renewal.test.js test/confirmed-node-renewal.test.js test/node-renewal-staging.test.js test/validator-renewal-staging.test.js test/node-activation-checkpoint.test.js test/validator-reward-authorization.test.js test/node-center-*.test.js)
+          npm test --prefix node-operator/runtime

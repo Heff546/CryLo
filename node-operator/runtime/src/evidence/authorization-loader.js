@@ -227,9 +227,9 @@ async function loadAuthorization(options) {
   }
 
   if (expiresAt <= Date.now()) {
-    throw new Error(
-      'Operator authorization has expired'
-    );
+    const error = new Error('Operator authorization has expired');
+    error.code = 'NODE_AUTHORIZATION_EXPIRED';
+    throw error;
   }
 
   const delegationSignature =
