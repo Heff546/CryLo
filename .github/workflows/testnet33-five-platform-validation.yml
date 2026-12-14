@@ -6,6 +6,7 @@ on:
       - ci/testnet33-five-platform-validation
     paths:
       - .github/workflows/testnet33-five-platform-validation.yml
+      - scripts/release/testnet31-verify-electron-package.mjs
   workflow_dispatch:
 
 permissions:

@@ -61,7 +61,7 @@ assert.equal(profile.bridgePrivacyVersion,'private-v3-canonical');
 assert.equal(profile.genesisHash,'0x16c03e3e40a1c648e85df92d3ddc8ffae9b584d69d204a37933a46fc68f3f175');
 assert.equal(profile.wCryLoAddress.toLowerCase(),'0x53e57880dd0865b484afd0f467bbe8844c9d9727');
 assert.equal(profile.bridgeManagerAddress.toLowerCase(),'0x625b2dc4f7f43be42715dcdcf43dd595f9f932c7');
-assert.equal(profile.bridgeApiUrl,'');
+assert.equal(profile.bridgeApiUrl,'https://rpc.crylo.network/crylonexus-canonical-api');
 console.log('CANONICAL_5546_INTEGRATION: PASS');
 console.log('PACKAGED_ELECTRON_SOURCE_IDENTITY: PASS');
 
