@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
+        os: [macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -37,6 +37,8 @@ jobs:
             export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
             export TMP="$TEMP"
           fi
+          test "$(uname -m)" = arm64
+          node -e "if (process.arch !== 'arm64') process.exit(1)"
           node --check electron/main.js
           node --check electron/src/app.js
           node --check node-operator/runtime/src/main.js
