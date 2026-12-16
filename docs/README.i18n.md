@@ -1,9 +1,7 @@
-Monero daemon internationalization
+CryLo daemon internationalization
 ==================================
 
-The Monero command line tools can be translated in various languages. If you wish to contribute and need help/support, contact the [Monero Localization Workgroup on Taiga](https://taiga.getmonero.org/project/erciccione-monero-localization/) or come chat on `#monero-translations` (Libera/IRC, riot/matrix, MatterMost)
-
-In order to use the same translation workflow as the [Monero Core GUI](https://github.com/monero-project/monero-gui), they use Qt Linguist translation files.  However, to avoid the dependencies on Qt this normally implies, they use a custom loader to read those files at runtime.
+CryLo native command-line tools use inherited Qt Linguist translation catalogs and a custom runtime loader. Existing catalog filenames are compatibility identifiers; do not rename them without validating the build and runtime loading. For CryLo contributions use this repository's issue and pull request workflow.
 
 ### Tools for translators
 
@@ -40,7 +38,7 @@ To build translations after modifying them:
 To test a translation:
 
 ```bash
-LANG=es ./build/release/bin/monero-wallet-cli
+LANG=es ./build/release/bin/CryLo-wallet
 ```
 
 To add new translatable strings in the source code:

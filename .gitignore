@@ -12,3 +12,10 @@ crylo-gas-treasury-wallet
 crylo-gas-treasury-wallet.address.txt
 crylo-gas-treasury-wallet.*.locked.*
 *.locked.*
+
+# Editor and patch backups
+*.bak
+*.save
+*.save.*
+*.orig
+*~

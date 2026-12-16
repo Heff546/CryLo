@@ -42,4 +42,4 @@ The optional authorized LAN proxy has a 40 kH/s aggregate policy ceiling; indepe
 
 [Official website](https://crylo.network/) · [Block explorer](https://crylo.network/explorer/) · [All releases](https://github.com/Heff546/CryLo/releases) · [Community](https://discord.gg/Vd5HtkGHQU)
 
-CryLo builds on the CryptoNote, Monero, Wownero and C64 lineage. All applicable upstream copyright and license notices remain in place. See [LICENSE](LICENSE) (GPL-3.0).
+CryLo is an independent network. Inherited open-source components retain their original copyright and license notices; see [LICENSE](LICENSE) for BSD-3-Clause and MIT terms and the individual files for component-specific terms.

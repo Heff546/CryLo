@@ -1,2 +1,3 @@
-## Fish shell completions for Monero
-This folder has basic Fish completions for `monerod`, `monero-wallet-cli`, and `monero-wallet-rpc`. To use them, put those files (or symlink them) inside `~/.config/fish/completions/` or wherever your Fish completion files are (see [https://fishshell.com/docs/current/completions.html#where-to-put-completions](https://fishshell.com/docs/current/completions.html#where-to-put-completions))
+# Historical shell completion templates
+
+These inherited examples target old executable names, not the supported CryLo commands. Do not install them for CryLo without adapting and validating the native command names and options. Use the [official Participate guide](https://crylo.network/participate/) for current installation and updates.
