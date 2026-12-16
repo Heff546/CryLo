@@ -175,7 +175,7 @@ console.log('PACKAGED_ELECTRON_SOURCE_IDENTITY: PASS');
     )
   );
 
-  assert.equal(runtimePackage.version, '2.0.4');
+  assert.equal(runtimePackage.version, '2.0.5');
 
   console.log('COMPLETE_ELECTRON_FILES:', electronFiles.length);
   console.log('COMPLETE_RUNTIME_FILES:', runtimeFiles.length);
