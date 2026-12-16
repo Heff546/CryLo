@@ -177,11 +177,11 @@ Local wallet and node configuration belongs in the user's application-data or se
 
 ## Credits and License
 
-CryLo is derived from the CryptoNote ecosystem and builds upon open-source work from Monero, Wownero, and their contributors.
+CryLo is an independent network built on inherited open-source technology.
 
 CryLo includes substantial project-specific work covering its network economics, mining architecture, Electron wallet, CryLoNexus integration, bridge, staking, Node Center, and supporting infrastructure.
 
-CryLo is released under the **GNU General Public License v3.0 (GPL-3.0)**.
+The repository LICENSE contains BSD-3-Clause and MIT terms. Individual components may have additional applicable license terms.
 
 See [LICENSE](LICENSE) for complete licensing information.
 
