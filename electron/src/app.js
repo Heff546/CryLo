@@ -2537,25 +2537,28 @@ function saveCryLoBridgePending(pending) {
   );
 }
 
+// All bridge reconciliation arithmetic is in atomic units, including legacy
+// decimal-string deposits. An absent legacy amount is unknown, never invented.
 function sumCryLoBridgeDeposits(deposits) {
-  return (deposits || [])
-    .reduce(
-      (sum, deposit) => sum + Number(deposit.amount || 0),
-      0
-    );
+  return (deposits || []).reduce((sum, deposit) => {
+    if (deposit.amount == null || deposit.amount === '') return sum;
+    return sum + BigInt(cryloToAtomic(String(deposit.amount)));
+  }, 0n);
 }
 
 function formatCryLoBridgeAmount(amount) {
-  return Number(amount || 0)
-    .toFixed(11)
-    .replace(/0+$/, '')
-    .replace(/\.$/, '');
+  const atomic = BigInt(amount);
+  const scale = 10n ** BigInt(CRYLO_DECIMALS);
+  const whole = atomic / scale;
+  const fraction = (atomic % scale).toString().padStart(CRYLO_DECIMALS, '0').replace(/0+$/, '');
+  return fraction ? `${whole}.${fraction}` : String(whole);
 }
 
 function describeCryLoBridgeSubmissionFailure(pending) {
   const submittedAmount = sumCryLoBridgeDeposits(pending?.deposits);
-  const requestedAmount = Number(pending?.requestedAmount || submittedAmount);
-  const remainingAmount = Math.max(0, requestedAmount - submittedAmount);
+  const requestedAmount = pending?.requestedAmount
+    ? BigInt(cryloToAtomic(String(pending.requestedAmount))) : submittedAmount;
+  const remainingAmount = requestedAmount > submittedAmount ? requestedAmount - submittedAmount : 0n;
 
   return {
     submittedAmount,
@@ -2841,18 +2844,17 @@ async function startCryLoBridgeIn() {
         throw new Error(message);
       }
 
-      const txHash =
-        tx.result?.tx_hash ||
-        tx.result?.tx_hash_list?.[0] ||
-        tx.result?.result?.tx_hash ||
-        tx.result?.result?.tx_hash_list?.[0] ||
-        tx.result?.txid ||
-        '';
+      const nativeResult = tx.result?.result || tx.result || {};
+      const txHashes = Array.isArray(nativeResult.tx_hash_list)
+        ? nativeResult.tx_hash_list.filter(hash => typeof hash === 'string' && hash)
+        : [nativeResult.tx_hash || nativeResult.txid].filter(Boolean);
+      const txHash = txHashes[0] || '';
 
       pending.deposits.push({
         paymentId: bridgePaymentId,
         integratedAddress: bridgeSendAddress,
         cryloTx: txHash,
+        cryloTxs: txHashes,
         amount: chunkText,
         processed: false,
         nexusTx: '',
@@ -2869,7 +2871,7 @@ async function startCryLoBridgeIn() {
       setBridgeField(
         'bridge-crylo-tx',
         pending.deposits
-          .map(deposit => deposit.cryloTx || 'sent')
+          .flatMap(deposit => deposit.cryloTxs?.length ? deposit.cryloTxs : [deposit.cryloTx || 'sent'])
           .join(', ')
       );
     }
@@ -3048,27 +3050,22 @@ function pollCryLoBridgeStatus() {
             submittedAmount
           );
 
-        const requestedAmount =
-          Number(
-            pending.requestedAmount ||
-            submittedAmount
-          );
+        const requestedAmount = pending.requestedAmount
+          ? BigInt(cryloToAtomic(String(pending.requestedAmount))) : submittedAmount;
 
         const requestedText =
           formatCryLoBridgeAmount(
             requestedAmount
           );
 
-        const wasPartial =
-          !pending.submissionComplete ||
-          submittedAmount + 0.00000000001 < requestedAmount;
+        // A private mint status proves the entire amount of that intent.
+        // A lost wallet RPC response is not a partial deposit once it mints.
+        const amountsKnown = pending.deposits.every(deposit =>
+          deposit.amount != null && deposit.amount !== '');
+        const wasPartial = amountsKnown && submittedAmount < requestedAmount;
 
         if (wasPartial) {
-          const remainingAmount =
-            Math.max(
-              0,
-              requestedAmount - submittedAmount
-            );
+          const remainingAmount = requestedAmount - submittedAmount;
 
           const remainingText =
             formatCryLoBridgeAmount(
@@ -3095,8 +3092,7 @@ function pollCryLoBridgeStatus() {
 
           setBridgeComplete(
             'in',
-            submittedText ||
-            'Deposited amount',
+            amountsKnown ? submittedText : 'Deposited amount',
             'CryLo',
             'wCryLo',
             mintTxs.length

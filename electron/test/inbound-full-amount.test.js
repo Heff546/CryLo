@@ -48,3 +48,17 @@ test('100, 150.00000000001 and 100000 CryLo each use one exact private bridge re
   }
   assert.doesNotMatch(html,/Maximum single bridge session|Amounts over 50 CryLo/);
 });
+
+test('reconciliation compares exact atomic amounts including a one-atomic-unit remainder',()=>{
+  const decimal=renderer.slice(renderer.indexOf('function decimalToAtomic('),renderer.indexOf('function fmt('));
+  const helpers=renderer.slice(renderer.indexOf('function sumCryLoBridgeDeposits('),renderer.indexOf('async function startCryLoBridgeIn()'));
+  const context=vm.createContext({CRYLO_DECIMALS:11});
+  vm.runInContext(decimal+'\nfunction cryloToAtomic(a){return decimalToAtomic(a,11,"CRYLO")}\n'+helpers,context);
+  const result=vm.runInContext('describeCryLoBridgeSubmissionFailure({requestedAmount:"100000.00000000001",deposits:[{amount:"100000"}]})',context);
+  assert.equal(result.submittedAmount,10000000000000000n);
+  assert.equal(result.remainingAmount,1n);
+  assert.equal(result.remainingText,'0.00000000001');
+  assert.equal(vm.runInContext('formatCryLoBridgeAmount(10000000000000001n)',context),'100000.00000000001');
+  assert.match(renderer,/const wasPartial = amountsKnown && submittedAmount < requestedAmount/);
+  assert.doesNotMatch(renderer,/submittedAmount \+ 0\.00000000001/);
+});
