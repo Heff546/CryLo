@@ -406,13 +406,17 @@ function makeLogger(name) {
 }
 
 // ─── RPC helpers ─────────────────────────────────────────────────────────────
+const { exactNativeTransferParams } = require('./security/exact-native-transfer');
+
 function rpcCall(port, method, params = {}, timeoutMs = 10000) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({
       jsonrpc: '2.0',
       id: '0',
       method,
-      params
+      params: method === 'transfer_split'
+        ? exactNativeTransferParams(params)
+        : params
     });
     const req = http.request(
       {

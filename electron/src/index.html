@@ -372,12 +372,12 @@
       <h4>🌉 Bridge CryLo → wCryLo</h4>
 
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-        <input type="number" id="bridge-amount" placeholder="Amount CryLo" step="0.000000000001" min="0" style="flex:1;min-width:180px" />
+        <input type="number" id="bridge-amount" placeholder="Amount CryLo" step="0.00000000001" min="0" style="flex:1;min-width:180px" />
         <button id="bridge-submit-btn" class="btn btn-primary" onclick="App.startCryLoBridgeIn()">Generate & Send Bridge Deposit</button>
       </div>
 
       <div id="bridge-split-warning" style="margin-top:8px;font-size:12px;color:var(--text)">
-        Amounts over 50 CryLo will be split into multiple bridge deposits. Maximum single bridge session: 150 CryLo.
+        Enter the amount of unlocked CryLo to bridge. The full amount is submitted under one private deposit request; native transaction rules still apply.
       </div>
 
       <div style="margin-top:10px;font-size:12px;color:var(--text)">

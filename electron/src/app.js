@@ -2595,16 +2595,9 @@ async function startCryLoBridgeIn() {
     const amountText =
       document.getElementById('bridge-amount')?.value || '';
 
-    const totalAmount = Number(amountText);
-
-    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
-      throw new Error('Enter a valid bridge amount.');
-    }
-
-    if (totalAmount > 150) {
-      throw new Error(
-        'Bridge limit is currently 150 CryLo per session.'
-      );
+    const exactAmount = cryloToAtomic(amountText);
+    if (BigInt(exactAmount) > 18446744073709551615n) {
+      throw new Error('Amount exceeds the native unsigned 64-bit atomic amount range.');
     }
 
     const existingPending = loadCryLoBridgePending();
@@ -2616,15 +2609,10 @@ async function startCryLoBridgeIn() {
       );
     }
 
-    const CHUNK_SIZE = 50;
-    const chunks = [];
-    let remaining = totalAmount;
-
-    while (remaining > 0) {
-      const chunk = Math.min(CHUNK_SIZE, remaining);
-      chunks.push(Number(chunk.toFixed(11)));
-      remaining = Number((remaining - chunk).toFixed(11));
-    }
+    // One private bridge intent for the entire requested amount. The native
+    // wallet may split its transaction internally, but all outputs share the
+    // same bridge payment identity and exact atomic amount.
+    const chunks = [amountText.trim()];
 
     pending = {
       version: 2,
@@ -2747,7 +2735,7 @@ async function startCryLoBridgeIn() {
       const transferParams = {
         destinations: [{
           address: bridgeSendAddress,
-          amount: Number(amountAtomic)
+          amount: amountAtomic
         }],
         account_index: 0,
         priority: 0,
@@ -3175,15 +3163,17 @@ function pollCryLoBridgeStatus() {
       setBridgeButtonBusy('in', true);
 
       setBridgeStatus(
-        `${processedCount}/${total} bridge deposit${total === 1 ? '' : 's'} minted`
+        `${processedCount}/${total} bridge deposit${total === 1 ? '' : 's'} minted` +
+        (pending.submissionError ? ' · ' + pending.submissionError : '')
       );
 
       setBridgeProgress(
         'in',
         3,
-        'Waiting for confirmations',
+        pending.submissionError ? 'Checking incomplete submission' : 'Waiting for confirmations',
         `${submittedAmount} CryLo submitted · ` +
         `${processedCount}/${total} deposit${total === 1 ? '' : 's'} minted.` +
+        (pending.submissionError ? ' ' + pending.submissionError : '') +
         (
           statusErrors.length
             ? ' A status check is temporarily unavailable; Electron will retry automatically.'

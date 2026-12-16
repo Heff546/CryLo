@@ -1,0 +1,50 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { exactNativeTransferParams } = require('../security/exact-native-transfer');
+const renderer = fs.readFileSync(path.join(__dirname,'../src/app.js'),'utf8');
+const html = fs.readFileSync(path.join(__dirname,'../src/index.html'),'utf8');
+const main = fs.readFileSync(path.join(__dirname,'../main.js'),'utf8');
+
+test('native RPC serialization preserves atomic integers without rounding', () => {
+  for (const amount of ['10000000000000','15000000000001','9007199254740993','500000000000000000']) {
+    const body = JSON.stringify(exactNativeTransferParams({destinations:[{address:'test',amount}]}));
+    assert.ok(body.includes('"amount":'+amount+'}'));
+  }
+  for (const amount of ['0','-1','1e5','1.5','18446744073709551616','1,"evil":1',9007199254740992]) {
+    assert.throws(()=>exactNativeTransferParams({destinations:[{address:'test',amount}]}));
+  }
+  assert.match(main,/method === 'transfer_split'\s*\? exactNativeTransferParams\(params\)/);
+});
+
+test('100, 150.00000000001 and 100000 CryLo each use one exact private bridge request and one wallet call', async () => {
+  const decimal = renderer.slice(renderer.indexOf('function decimalToAtomic('),renderer.indexOf('function fmt('));
+  const start = renderer.slice(renderer.indexOf('async function startCryLoBridgeIn()'),renderer.indexOf('let cryloBridgePollTimer'));
+  for(const [amount,atomic] of [['100','10000000000000'],['150.00000000001','15000000000001'],['100000','10000000000000000']]) {
+    const requests=[],transfers=[],saved=[],errors=[];
+    const context = vm.createContext({
+      CRYLO_DECIMALS:11, State:{address:'test-native'},console,
+      document:{getElementById:()=>({value:amount})},
+      ensureCryLoAddressLoaded:async()=>true,getLinkedNexusAddress:()=> 'test-nexus',
+      setBridgeButtonBusy(){},setBridgeProgress(){},setBridgeStatus(){},setBridgeField(){},
+      refreshBridgeAddressFields(){},loadCryLoBridgePending:()=>null,
+      saveCryLoBridgePending:p=>saved.push(JSON.parse(JSON.stringify(p))),
+      pollCryLoBridgeStatus(){},setBridgeFailure:(d,e)=>errors.push(e),
+      window:{crylo:{bridgeRequest:async p=>{requests.push(p);return {ok:true,paymentId:'id',integratedAddress:'test-deposit'};},
+        walletRpc:async (method,params)=>{transfers.push({method,params});return {ok:true,result:{tx_hash_list:['hash']}};}}}
+    });
+    vm.runInContext(decimal+'\nfunction cryloToAtomic(a){return decimalToAtomic(a,11,"CRYLO")}\n'+start,context);
+    await vm.runInContext('startCryLoBridgeIn()',context);
+    assert.equal(errors.length,0);
+    assert.equal(requests.length,1);
+    assert.equal(transfers.length,1);
+    assert.equal(requests[0].amountAtomic,atomic);
+    assert.equal(transfers[0].params.destinations[0].amount,atomic);
+    assert.equal(saved.at(-1).submissionComplete,true);
+    assert.equal(saved.at(-1).deposits[0].amount,amount);
+  }
+  assert.doesNotMatch(html,/Maximum single bridge session|Amounts over 50 CryLo/);
+});
