@@ -6260,6 +6260,7 @@ secureIpcHandle('nexus-transactions', async (_, linkedAddress) => {
         }
       } catch (error) {
         console.warn('Nexus history query unavailable for', label, error?.message);
+        throw error;
       }
     }
 
@@ -6309,9 +6310,13 @@ secureIpcHandle('nexus-transactions', async (_, linkedAddress) => {
     }
 
     const txs = [];
+    const historyBlocks = new Map();
 
     for (const item of logs) {
-      const block = await provider.getBlock(item.log.blockNumber);
+      if (!historyBlocks.has(item.log.blockNumber)) {
+        historyBlocks.set(item.log.blockNumber, await provider.getBlock(item.log.blockNumber));
+      }
+      const block = historyBlocks.get(item.log.blockNumber);
       const p = item.parsed;
       let amount = '';
 
@@ -6347,6 +6352,9 @@ secureIpcHandle('nexus-transactions', async (_, linkedAddress) => {
 
     return { ok: true, latest, fromBlock, transactions: txs.slice(0, 100) };
   } catch (e) {
-    return { ok: false, error: e.shortMessage || e.reason || e.message };
+    const message = [e?.shortMessage, e?.reason, e?.message, e?.info?.responseStatus,
+      e?.info?.error?.message, e?.status].filter(Boolean).join(' ');
+    return { ok: false, error: /429|too many requests|rate.?limit/i.test(message)
+      ? 'Nexus rate limited (429)' : 'Nexus transaction history unavailable' };
   }
 });

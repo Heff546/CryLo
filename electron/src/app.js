@@ -486,7 +486,7 @@ async function refreshNexusDashboard() {
       ['node status', refreshNexusNodeStatus]
     ];
 
-    if (document.getElementById('nexus-tx-list')) {
+    if (State.activeTab === 'nexusTx' && document.getElementById('nexus-tx-list')) {
       refreshTasks.push(['Nexus transactions', loadNexusTransactions]);
     }
 
@@ -1740,6 +1740,9 @@ async function ensureCryLoAddressLoaded() {
 }
 
 function setNexusUiAddress(addr) {
+  if (String(State.nexusAddress || '').toLowerCase() !== String(addr || '').toLowerCase()) {
+    resetNexusTransactionHistory();
+  }
   State.nexusAddress = addr || '';
 
   const label =
@@ -2021,6 +2024,7 @@ async function loadSavedNexusLinkedAddress() {
 }
 
 function clearNexusUiForWalletSwitch() {
+  resetNexusTransactionHistory();
   State.nexusAddress = '';
 
   const input = document.getElementById('nexus-linked-address');
@@ -5340,68 +5344,107 @@ async function buyNexusGasWithWcrylo() {
 
 
 
+// One history request at a time, scoped to the active bound wallet.
+let nexusHistoryState = { inFlight: null, nextAttempt: 0, failures: 0, loaded: false };
+const NEXUS_HISTORY_REFRESH_MS = 30000;
+const NEXUS_HISTORY_BACKOFF_MAX_MS = 300000;
+
+function resetNexusTransactionHistory() {
+  nexusHistoryState = { inFlight: null, nextAttempt: 0, failures: 0, loaded: false };
+  const status = document.getElementById('nexus-tx-status');
+  const list = document.getElementById('nexus-tx-list');
+  if (status) status.textContent = 'Open Nexus Transactions to load history.';
+  if (list) list.innerHTML = '';
+}
+
 async function loadNexusTransactions() {
+  if (State.activeTab !== 'nexusTx') return;
   const statusEl = document.getElementById('nexus-tx-status');
   const listEl = document.getElementById('nexus-tx-list');
   const linkedAddress = getLinkedNexusAddress();
 
   if (!linkedAddress) {
     if (statusEl) statusEl.textContent = 'No bound Nexus wallet loaded.';
+    if (listEl) listEl.innerHTML = '';
     return;
   }
 
-  if (statusEl) statusEl.textContent = 'Loading Nexus transactions...';
+  const state = nexusHistoryState;
+  if (state.inFlight) return state.inFlight;
+  if (Date.now() < state.nextAttempt) return;
+  const current = () => state === nexusHistoryState &&
+    getLinkedNexusAddress().toLowerCase() === linkedAddress.toLowerCase();
+
+  // Keep the last successful list and the last retry status visible. Only
+  // the initial attempt needs a loading message.
+  if (!state.loaded && state.failures === 0 && statusEl) {
+    statusEl.textContent = 'Loading Nexus transactions...';
+  }
+
+  state.inFlight = (async () => {
+    try {
+      const result = await window.crylo.nexusTransactions(linkedAddress);
+      if (!current()) return;
+      if (!result.ok) throw new Error(result.error || 'History unavailable');
+      const txs = result.transactions || [];
+      state.loaded = true;
+      state.failures = 0;
+      state.nextAttempt = Date.now() + NEXUS_HISTORY_REFRESH_MS;
+      if (statusEl) {
+        statusEl.textContent = `Showing ${txs.length} Nexus transactions from blocks ${result.fromBlock}–${result.latest}.`;
+      }
+
+      if (!listEl) return;
+  
+      if (txs.length === 0) {
+        listEl.innerHTML = `
+          <div class="empty-state">
+            <div class="empty-icon">🔗</div>
+            No Nexus transactions found yet.
+          </div>
+        `;
+        return;
+      }
+  
+      listEl.innerHTML = txs.map((tx) => {
+        const date = tx.timestamp
+          ? new Date(tx.timestamp * 1000).toLocaleString()
+          : 'Unknown date';
+  
+        const shortHash = tx.hash
+          ? `${tx.hash.slice(0, 10)}...${tx.hash.slice(-8)}`
+          : '—';
+  
+        return `
+          <div class="tx-item">
+            <div class="tx-main">
+              <div class="tx-title">${tx.type}</div>
+              <div class="tx-sub">${date} · Block ${tx.blockNumber}</div>
+              <div class="tx-sub">TX: ${tx.hash || '—'}</div>
+              <div class="tx-sub">Contract: ${tx.address || '—'}</div>
+            </div>
+            <div class="tx-amount">${tx.amount || ''}</div>
+          </div>
+        `;
+      }).join('');
+    } catch (err) {
+      if (!current()) return;
+      state.failures += 1;
+      const delay = Math.min(NEXUS_HISTORY_BACKOFF_MAX_MS,
+        60000 * 2 ** Math.min(state.failures - 1, 3));
+      state.nextAttempt = Date.now() + delay;
+      const limited = /429|too many requests|rate.?limit/i.test(String(err?.message || err));
+      if (statusEl) statusEl.textContent =
+        (limited ? 'Nexus is temporarily rate limited.' : 'Nexus transaction history is temporarily unavailable.') +
+        (state.loaded ? ' Showing last loaded transactions.' : '') +
+        ' Retrying automatically while this tab is open.';
+    }
+  })();
 
   try {
-    const result = await window.crylo.nexusTransactions(linkedAddress);
-
-    if (!result.ok) {
-      if (statusEl) statusEl.textContent = `Failed to load Nexus transactions: ${result.error || 'Unknown error'}`;
-      return;
-    }
-
-    const txs = result.transactions || [];
-
-    if (statusEl) {
-      statusEl.textContent = `Showing ${txs.length} Nexus transactions from blocks ${result.fromBlock}–${result.latest}.`;
-    }
-
-    if (!listEl) return;
-
-    if (txs.length === 0) {
-      listEl.innerHTML = `
-        <div class="empty-state">
-          <div class="empty-icon">🔗</div>
-          No Nexus transactions found yet.
-        </div>
-      `;
-      return;
-    }
-
-    listEl.innerHTML = txs.map((tx) => {
-      const date = tx.timestamp
-        ? new Date(tx.timestamp * 1000).toLocaleString()
-        : 'Unknown date';
-
-      const shortHash = tx.hash
-        ? `${tx.hash.slice(0, 10)}...${tx.hash.slice(-8)}`
-        : '—';
-
-      return `
-        <div class="tx-item">
-          <div class="tx-main">
-            <div class="tx-title">${tx.type}</div>
-            <div class="tx-sub">${date} · Block ${tx.blockNumber}</div>
-            <div class="tx-sub">TX: ${tx.hash || '—'}</div>
-            <div class="tx-sub">Contract: ${tx.address || '—'}</div>
-          </div>
-          <div class="tx-amount">${tx.amount || ''}</div>
-        </div>
-      `;
-    }).join('');
-  } catch (err) {
-    console.error(err);
-    if (statusEl) statusEl.textContent = 'Failed to load Nexus transactions.';
+    await state.inFlight;
+  } finally {
+    state.inFlight = null;
   }
 }
 
