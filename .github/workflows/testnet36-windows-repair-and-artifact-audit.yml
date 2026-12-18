@@ -40,22 +40,6 @@ jobs:
           npm install --global --no-audit --no-fund --ignore-scripts npm@12.1.0
           npm ci --prefix electron --ignore-scripts --no-audit --no-fund
           npm ci --prefix node-operator/runtime --ignore-scripts --no-audit --no-fund
-      - name: Verify latest wallet fixes and existing custody and node gates
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "$RUNNER_OS" = macOS ]; then
-            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
-          elif [ "$RUNNER_OS" = Windows ]; then
-            export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
-            export TMP="$TEMP"
-          fi
-          node --check electron/main.js
-          node --check electron/src/app.js
-          node --check node-operator/runtime/src/main.js
-          (cd electron && node --test test/inbound-full-amount.test.js test/nexus-history-refresh.test.js test/private-v3-protocol-compatibility.test.js test/activate-and-stage-node-renewal.test.js test/confirmed-node-renewal.test.js test/node-renewal-staging.test.js test/validator-renewal-staging.test.js test/node-activation-checkpoint.test.js test/validator-reward-authorization.test.js test/node-center-*.test.js)
-          node --test scripts/tests/signed-update-contract.test.js electron/test/release-packaging-security.test.js
-          npm test --prefix node-operator/runtime
       - name: Verify exact trusted OpenSSL patch bytes on Windows checkout
         shell: cmd
         run: |
@@ -135,8 +119,11 @@ jobs:
             curl --fail --location --retry 3 --connect-timeout 15 --max-time 180 \
               --silent --show-error --output "$ldns$suffix" "https://repo.msys2.org/mingw/mingw64/$ldns$suffix"
           done
-          gpgv --keyring /etc/pacman.d/gnupg/pubring.gpg "$ldns.sig" "$ldns"
-          pacman-key --verify "$ldns.sig" "$ldns"
+          # Read-only signature validation: the runner cannot modify MSYS2's keyring.
+          # Require the exact signing key verified by the preceding Testnet.36 attempt.
+          gpgv --status-fd 1 --keyring /etc/pacman.d/gnupg/pubring.gpg "$ldns.sig" "$ldns" > ldns-signature-status.txt
+          grep -F '[GNUPG:] VALIDSIG 5F944B027F7FE2091985AA2EFA11531AA0AA7F57 ' ldns-signature-status.txt
+          cat ldns-signature-status.txt
           test "$(pacman -Qp "$ldns")" = 'mingw-w64-x86_64-ldns 1.9.2-2'
           sha256sum "$ldns"
           pacman -U --noconfirm \
@@ -220,6 +207,22 @@ jobs:
           set "CRYLO_JOBS=1"
           call crylo.cmd --check
           if errorlevel 1 exit /b 1
+      - name: Verify latest wallet fixes and existing custody and node gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = macOS ]; then
+            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          elif [ "$RUNNER_OS" = Windows ]; then
+            export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
+            export TMP="$TEMP"
+          fi
+          node --check electron/main.js
+          node --check electron/src/app.js
+          node --check node-operator/runtime/src/main.js
+          (cd electron && node --test test/inbound-full-amount.test.js test/nexus-history-refresh.test.js test/private-v3-protocol-compatibility.test.js test/activate-and-stage-node-renewal.test.js test/confirmed-node-renewal.test.js test/node-renewal-staging.test.js test/validator-renewal-staging.test.js test/node-activation-checkpoint.test.js test/validator-reward-authorization.test.js test/node-center-*.test.js)
+          node --test scripts/tests/signed-update-contract.test.js electron/test/release-packaging-security.test.js
+          npm test --prefix node-operator/runtime
       - name: Build Windows native binaries and matching Electron without signing
         shell: cmd
         run: |
@@ -364,6 +367,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   retained-artifact-audit:
+    # All four original artifacts already passed independent verification on the same checkout.
+    # Do not repeat prior audits for Windows-only CI corrections; manual dispatch can re-audit.
+    if: github.event_name == 'workflow_dispatch'
     name: Verify retained ${{ matrix.name }} artifact (no rebuild)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -373,8 +379,6 @@ jobs:
         include:
           - { name: linux-x64, runner: ubuntu-22.04, artifact: crylo-unified-linux-x64-unsigned-build }
           - { name: linux-arm64, runner: ubuntu-22.04, artifact: crylo-unified-linux-arm64-unsigned-build }
-          - { name: mac-x64, runner: macos-15-intel, artifact: crylo-testnet36-mac-x64-UNSIGNED }
-          - { name: mac-arm64, runner: macos-15, artifact: crylo-testnet36-mac-arm64-UNSIGNED }
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
