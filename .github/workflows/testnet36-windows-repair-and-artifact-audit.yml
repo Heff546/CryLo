@@ -82,17 +82,22 @@ jobs:
           set -euo pipefail
           export MSYSTEM=MINGW64
           export PATH=/mingw64/bin:/usr/bin
+          # Do not request rolling versions of CryLo's pinned libraries.
+          # Install the host toolchain, then install all approved library archives
+          # together so headers, import libraries and DLLs stay ABI-aligned.
           pacman -S --needed --noconfirm \
             mingw-w64-x86_64-toolchain mingw-w64-x86_64-cmake \
             mingw-w64-x86_64-pkgconf make python python-pip perl \
             patch diffutils tar wget curl \
-            mingw-w64-x86_64-boost mingw-w64-x86_64-protobuf \
-            mingw-w64-x86_64-abseil-cpp mingw-w64-x86_64-zstd \
-            mingw-w64-x86_64-zlib mingw-w64-x86_64-icu \
-            mingw-w64-x86_64-libiconv mingw-w64-x86_64-readline \
-            mingw-w64-x86_64-ncurses mingw-w64-x86_64-miniupnpc mingw-w64-x86_64-openssl
+            mingw-w64-x86_64-zstd mingw-w64-x86_64-zlib \
+            mingw-w64-x86_64-readline mingw-w64-x86_64-ncurses \
+            mingw-w64-x86_64-miniupnpc mingw-w64-x86_64-openssl
           mkdir -p /tmp/crylo-msys2-pinned
           cd /tmp/crylo-msys2-pinned
+          # The -4 Boost pair predates the ICU 79 rebuild of Boost 1.92.0-5.
+          # SIGNED entries were formerly rolling, signature-verified packages:
+          # require the published exact archive and valid trusted signature,
+          # record its digest, and never substitute a different package/release.
           cat > packages.txt <<'PINS'
           mingw-w64-x86_64-abseil-cpp-20260817.0-1-any.pkg.tar.zst 2fb525de7a87f25b4b5cfd2d0c8f2a40c24f7bebfc18aca4dd693e92e624c481
           mingw-w64-x86_64-hidapi-0.15.0-2-any.pkg.tar.zst 89fb61549a437d65076a092a367fcb264fc7045ee9ebef48cd81f5a76a5588f8
@@ -100,59 +105,55 @@ jobs:
           mingw-w64-x86_64-unbound-1.26.1-1-any.pkg.tar.zst 4d737e09dd1137bb318e2d563962ddcbe511de02155e5835affc1f09d174c6a3
           mingw-w64-x86_64-zeromq-4.3.5-5-any.pkg.tar.zst cc6774083f8f94d460267ac64165306a6989ea1d35d823c3dbf0c372b2b436ca
           mingw-w64-x86_64-libsodium-1.0.22-3-any.pkg.tar.zst e8d8bc169fa122eccfc3e4252615937a62fa0bd6ca21ed4912bac48d6ed2f870
+          mingw-w64-x86_64-ldns-1.9.2-2-any.pkg.tar.zst 6e6aabe10c4a0829be9efde64d15f4fb98f39ffc642a337de07204c8c28f1be6
+          mingw-w64-x86_64-boost-1.92.0-4-any.pkg.tar.zst b8f63d98cfccddfdc6bce426440b545ce084ea46a61afb3eab5b1f0ec5b39762
+          mingw-w64-x86_64-boost-libs-1.92.0-4-any.pkg.tar.zst SIGNED
+          mingw-w64-x86_64-icu-78.3-4-any.pkg.tar.zst 8486a018aca2e56d1fcd2eed2069011f2e1da02e03af72b38916ee06cbe7203f
+          mingw-w64-x86_64-libiconv-1.19-1-any.pkg.tar.zst 21e334d0911f25de75d3e18e0697648bcecfa9658256d600cad0827d719c2f35
+          mingw-w64-x86_64-protobuf-36.2-2-any.pkg.tar.zst SIGNED
           PINS
+          archives=()
+          : > EXPECTED-PACKAGES.txt
+          : > VERIFIED-SIGNATURES.txt
           while read -r file hash; do
             url="https://repo.msys2.org/mingw/mingw64/$file"
             curl --fail --location --retry 3 --connect-timeout 15 --max-time 180 \
               --silent --show-error --output "$file" "$url"
             curl --fail --location --retry 3 --connect-timeout 15 --max-time 180 \
               --silent --show-error --output "$file.sig" "$url.sig"
-            printf '%s  %s\n' "$hash" "$file" | sha256sum -c -
-            gpgv --keyring /etc/pacman.d/gnupg/pubring.gpg "$file.sig" "$file"
-            pacman -Qp "$file"
+            if [ "$hash" != SIGNED ]; then
+              printf '%s  %s\n' "$hash" "$file" | sha256sum -c -
+            fi
+            gpgv --status-fd 1 --keyring /etc/pacman.d/gnupg/pubring.gpg "$file.sig" "$file" > "$file.status"
+            grep -F '[GNUPG:] VALIDSIG ' "$file.status"
+            if [ "$file" = mingw-w64-x86_64-ldns-1.9.2-2-any.pkg.tar.zst ]; then
+              grep -F '[GNUPG:] VALIDSIG 5F944B027F7FE2091985AA2EFA11531AA0AA7F57 ' "$file.status"
+            fi
+            printf '\n%s\n' "$file" >> VERIFIED-SIGNATURES.txt
+            cat "$file.status" >> VERIFIED-SIGNATURES.txt
+            metadata="$(pacman -Qp "$file")"
+            read -r name version <<< "$metadata"
+            test "$name-$version-any.pkg.tar.zst" = "$file"
+            printf '%s %s\n' "$name" "$version" >> EXPECTED-PACKAGES.txt
+            sha256sum "$file"
+            archives+=("$file")
           done < packages.txt
-          # LDNS was previously resolved from the rolling signed repo.
-          # Retain the last archived MINGW64 package release; never substitute UCRT.
-          # Its exact detached MSYS2 signature is mandatory. Record its SHA256 for review.
-          ldns=mingw-w64-x86_64-ldns-1.9.2-2-any.pkg.tar.zst
-          for suffix in '' .sig; do
-            curl --fail --location --retry 3 --connect-timeout 15 --max-time 180 \
-              --silent --show-error --output "$ldns$suffix" "https://repo.msys2.org/mingw/mingw64/$ldns$suffix"
-          done
-          # Read-only signature validation: the runner cannot modify MSYS2's keyring.
-          # Require the exact signing key verified by the preceding Testnet.36 attempt.
-          gpgv --status-fd 1 --keyring /etc/pacman.d/gnupg/pubring.gpg "$ldns.sig" "$ldns" > ldns-signature-status.txt
-          grep -F '[GNUPG:] VALIDSIG 5F944B027F7FE2091985AA2EFA11531AA0AA7F57 ' ldns-signature-status.txt
-          cat ldns-signature-status.txt
-          test "$(pacman -Qp "$ldns")" = 'mingw-w64-x86_64-ldns 1.9.2-2'
-          sha256sum "$ldns"
-          pacman -U --noconfirm \
-            mingw-w64-x86_64-abseil-cpp-20260817.0-1-any.pkg.tar.zst \
-            mingw-w64-x86_64-hidapi-0.15.0-2-any.pkg.tar.zst \
-            mingw-w64-x86_64-libusb-1.0.30-1-any.pkg.tar.zst \
-            mingw-w64-x86_64-unbound-1.26.1-1-any.pkg.tar.zst \
-            mingw-w64-x86_64-zeromq-4.3.5-5-any.pkg.tar.zst \
-            mingw-w64-x86_64-libsodium-1.0.22-3-any.pkg.tar.zst "$ldns"
-          test "$(pacman -Q mingw-w64-x86_64-ldns)" = 'mingw-w64-x86_64-ldns 1.9.2-2'
-          sha256sum ./*.pkg.tar.zst > /tmp/crylo-msys2-pinned/VERIFIED-ARCHIVE-SHA256SUMS.txt
-          cat > versions.txt <<'VERSIONS'
-          mingw-w64-x86_64-hidapi 0.15.0
-          mingw-w64-x86_64-libusb 1.0.30
-          mingw-w64-x86_64-unbound 1.26.1
-          mingw-w64-x86_64-boost 1.92.0
-          mingw-w64-x86_64-protobuf 36.2
-          mingw-w64-x86_64-abseil-cpp 20260817.0
-          mingw-w64-x86_64-zeromq 4.3.5
-          mingw-w64-x86_64-libsodium 1.0.22
-          mingw-w64-x86_64-ldns 1.9.2
-          mingw-w64-x86_64-libiconv 1.19
-          mingw-w64-x86_64-icu 78.3
-          VERSIONS
+          test "${#archives[@]}" = 12
+          pacman -U --noconfirm "${archives[@]}"
+          sha256sum ./*.pkg.tar.zst > VERIFIED-ARCHIVE-SHA256SUMS.txt
+          pacman -Q > INSTALLED-PACKAGES.txt
+          mismatches=0
           while read -r pkg expected; do
-            actual="$(pacman -Q "$pkg" | awk '{print $2}' | sed -E 's/-[0-9]+$//')"
-            test "$actual" = "$expected" || { echo "ERROR: pinned $pkg: expected $expected found $actual"; exit 1; }
-            echo "VERIFIED: $pkg $actual"
-          done < versions.txt
+            actual="$(pacman -Q "$pkg" | awk '{print $2}')" || actual=MISSING
+            if [ "$actual" = "$expected" ]; then
+              echo "VERIFIED: $pkg $actual"
+            else
+              echo "ERROR: pinned $pkg: expected $expected found $actual"
+              mismatches=$((mismatches + 1))
+            fi
+          done < EXPECTED-PACKAGES.txt
+          test "$mismatches" = 0
+          echo 'PASS: all 12 exact approved archive versions installed together'
           for tool in x86_64-w64-mingw32-gcc cmake make pkg-config python3 protoc patch curl perl tar; do
             command -v "$tool"
           done
@@ -338,6 +339,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/crylo-windows-dependency-audit"
           C:/msys64/usr/bin/bash.exe -lc 'cat /tmp/crylo-msys2-pinned/VERIFIED-ARCHIVE-SHA256SUMS.txt' > "$RUNNER_TEMP/crylo-windows-dependency-audit/VERIFIED-ARCHIVE-SHA256SUMS.txt"
           test -s "$RUNNER_TEMP/crylo-windows-dependency-audit/VERIFIED-ARCHIVE-SHA256SUMS.txt"
+          for name in EXPECTED-PACKAGES.txt INSTALLED-PACKAGES.txt VERIFIED-SIGNATURES.txt; do
+            C:/msys64/usr/bin/bash.exe -lc "cat /tmp/crylo-msys2-pinned/$name" > "$RUNNER_TEMP/crylo-windows-dependency-audit/$name"
+            test -s "$RUNNER_TEMP/crylo-windows-dependency-audit/$name"
+          done
       - name: Record artifact hashes and source revision
         shell: cmd
         run: |
