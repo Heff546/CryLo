@@ -40,6 +40,33 @@ jobs:
           npm install --global --no-audit --no-fund --ignore-scripts npm@12.1.0
           npm ci --prefix electron --ignore-scripts --no-audit --no-fund
           npm ci --prefix node-operator/runtime --ignore-scripts --no-audit --no-fund
+      - name: Prove nested ASAR path verification on Windows before compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd electron && node --input-type=module <<'JS'
+          import { createPackage, extractFile } from '@electron/asar';
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import os from 'node:os';
+          import assert from 'node:assert/strict';
+          assert.equal(process.platform,'win32');
+          const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'crylo-win-asar-'));
+          try {
+            const tree=path.join(tmp,'src');
+            const archive=path.join(tmp,'test.asar');
+            fs.mkdirSync(path.join(tree,'src','abis'),{recursive:true});
+            const expected=Buffer.from('{"audit":"nested Windows ASAR fixture"}');
+            fs.writeFileSync(path.join(tree,'src','abis','BridgeManager.json'),expected);
+            await createPackage(tree,archive);
+            assert.deepEqual(extractFile(archive,path.normalize('src/abis/BridgeManager.json')),expected);
+            assert.throws(()=>extractFile(archive,path.normalize('src/abis/missing.json')));
+            console.log('PASS: Windows nested archive path and missing-file rejection');
+          } finally {
+            fs.rmSync(tmp,{recursive:true,force:true});
+          }
+          JS
+          )
       - name: Verify exact trusted OpenSSL patch bytes on Windows checkout
         shell: cmd
         run: |
@@ -95,9 +122,8 @@ jobs:
           mkdir -p /tmp/crylo-msys2-pinned
           cd /tmp/crylo-msys2-pinned
           # The -4 Boost pair predates the ICU 79 rebuild of Boost 1.92.0-5.
-          # SIGNED entries were formerly rolling, signature-verified packages:
-          # require the published exact archive and valid trusted signature,
-          # record its digest, and never substitute a different package/release.
+          # All hashes are pinned from official metadata or the prior successful signed download.
+          # Every archive must also pass the trusted MSYS2 signature check.
           cat > packages.txt <<'PINS'
           mingw-w64-x86_64-abseil-cpp-20260817.0-1-any.pkg.tar.zst 2fb525de7a87f25b4b5cfd2d0c8f2a40c24f7bebfc18aca4dd693e92e624c481
           mingw-w64-x86_64-hidapi-0.15.0-2-any.pkg.tar.zst 89fb61549a437d65076a092a367fcb264fc7045ee9ebef48cd81f5a76a5588f8
@@ -107,10 +133,10 @@ jobs:
           mingw-w64-x86_64-libsodium-1.0.22-3-any.pkg.tar.zst e8d8bc169fa122eccfc3e4252615937a62fa0bd6ca21ed4912bac48d6ed2f870
           mingw-w64-x86_64-ldns-1.9.2-2-any.pkg.tar.zst 6e6aabe10c4a0829be9efde64d15f4fb98f39ffc642a337de07204c8c28f1be6
           mingw-w64-x86_64-boost-1.92.0-4-any.pkg.tar.zst b8f63d98cfccddfdc6bce426440b545ce084ea46a61afb3eab5b1f0ec5b39762
-          mingw-w64-x86_64-boost-libs-1.92.0-4-any.pkg.tar.zst SIGNED
+          mingw-w64-x86_64-boost-libs-1.92.0-4-any.pkg.tar.zst 4a7a4a23c741af281b8527d0a2a68bd2fe14b9a8d7c74c07adeb36d7b0813655
           mingw-w64-x86_64-icu-78.3-4-any.pkg.tar.zst 8486a018aca2e56d1fcd2eed2069011f2e1da02e03af72b38916ee06cbe7203f
           mingw-w64-x86_64-libiconv-1.19-1-any.pkg.tar.zst 21e334d0911f25de75d3e18e0697648bcecfa9658256d600cad0827d719c2f35
-          mingw-w64-x86_64-protobuf-36.2-2-any.pkg.tar.zst SIGNED
+          mingw-w64-x86_64-protobuf-36.2-2-any.pkg.tar.zst 38d0354a0f1eb3904799ef6b5287330eeda39c96eb1249076edfb733dca92f93
           PINS
           archives=()
           : > EXPECTED-PACKAGES.txt
@@ -121,9 +147,7 @@ jobs:
               --silent --show-error --output "$file" "$url"
             curl --fail --location --retry 3 --connect-timeout 15 --max-time 180 \
               --silent --show-error --output "$file.sig" "$url.sig"
-            if [ "$hash" != SIGNED ]; then
-              printf '%s  %s\n' "$hash" "$file" | sha256sum -c -
-            fi
+            printf '%s  %s\n' "$hash" "$file" | sha256sum -c -
             gpgv --status-fd 1 --keyring /etc/pacman.d/gnupg/pubring.gpg "$file.sig" "$file" > "$file.status"
             grep -F '[GNUPG:] VALIDSIG ' "$file.status"
             if [ "$file" = mingw-w64-x86_64-ldns-1.9.2-2-any.pkg.tar.zst ]; then
@@ -240,59 +264,57 @@ jobs:
           if not exist build\win-x64\bin\CryLo-wallet-rpc.exe exit /b 1
           if not exist build\electron-runtime\win\WINDOWS-BUILD-RUNTIME-MANIFEST.json exit /b 1
           echo PASS: Windows native and Electron unsigned release candidate
-      - name: Verify actual packaged Windows wallet source and runtime
+      - name: Preserve authenticated dependency archive hashes
         shell: bash
         run: |
           set -euo pipefail
-          export AUDIT_ASAR="$(cygpath -m "$GITHUB_WORKSPACE/electron/dist/win-unpacked/resources/app.asar")"
-          export AUDIT_NATIVE="$(cygpath -m "$GITHUB_WORKSPACE/build/win-x64/bin")"
-          export AUDIT_PLATFORM=win
-          test -s "$AUDIT_ASAR"
-          (cd electron && node --input-type=module <<'JS'
-          import { extractFile } from '@electron/asar';
-          import fs from 'node:fs';
-          import path from 'node:path';
-          import crypto from 'node:crypto';
-          import { execFileSync } from 'node:child_process';
-          const asar = process.env.AUDIT_ASAR;
-          const resources = path.dirname(asar);
-          const root = path.resolve('..');
-          const equal = (a,b,label) => {
-            if (!a.equals(b)) throw Error('Packaged source mismatch: '+label);
-          };
-          const tracked = (...args) => execFileSync('git',['-C',root,'ls-files','-z','--',...args],{encoding:'utf8'}).split('\0').filter(Boolean);
-          const files = ['electron/main.js','electron/preload.js','electron/src/app.js','electron/src/index.html',...tracked('electron/security','electron/src/abis','electron/src/node-center').filter(f=>/\.(js|json)$/.test(f)&&!f.endsWith('.test.js'))];
-          for(const f of new Set(files)) {
-            equal(extractFile(asar,f.slice('electron/'.length)),fs.readFileSync(path.join(root,f)),f);
-          }
-          for(const f of tracked('node-operator/runtime/src','node-operator/runtime/abis','node-operator/runtime/package.json','node-operator/runtime/package-lock.json')) {
-            equal(fs.readFileSync(path.join(resources,'operator-runtime',f.slice('node-operator/runtime/'.length))),fs.readFileSync(path.join(root,f)),f);
-          }
-          for(const f of tracked('node-operator/protocol/schemas','node-operator/protocol/validation','node-operator/protocol/package.json','node-operator/protocol/package-lock.json')) {
-            equal(fs.readFileSync(path.join(resources,'protocol',f.slice('node-operator/protocol/'.length))),fs.readFileSync(path.join(root,f)),f);
-          }
-          const platform = process.env.AUDIT_PLATFORM;
-          const ext = platform==='win'?'.exe':'';
-          const native=path.join(resources,'bin',platform);
-          for(const file of ['CryLo-daemon'+ext,'CryLo-wallet-rpc'+ext]) {
-            const b=fs.readFileSync(path.join(native,file));
-            equal(b,fs.readFileSync(path.join(process.env.AUDIT_NATIVE,file)),file);
-            console.log('Verified native '+file+' SHA256 '+crypto.createHash('sha256').update(b).digest('hex'));
-          }
-          if(!fs.statSync(path.join(native,'BINARY-MANIFEST.txt')).size) throw Error('Missing native manifest');
-          const version=JSON.parse(fs.readFileSync(path.join(resources,'operator-runtime/package.json'),'utf8')).version;
-          if(version!=='2.0.5') throw Error('Unexpected node service version: '+version);
-          if(platform==='win') {
-            const manifest=JSON.parse(fs.readFileSync(path.join(native,'WINDOWS-BUILD-RUNTIME-MANIFEST.json'),'utf8'));
-            for(const dll of manifest.runtime) {
-              const b=fs.readFileSync(path.join(native,dll.file));
-              if(b.length!==dll.size||crypto.createHash('sha256').update(b).digest('hex')!==dll.sha256) throw Error('DLL mismatch '+dll.file);
-            }
-          }
-          console.log('PASS: '+new Set(files).size+' wallet and security source files; canonical ABI, node runtime '+version+' and native binaries match approved source/candidate.');
-          JS
-          )
-          test -n "$(find electron/dist -maxdepth 1 -type f -name '*.exe' -print -quit)"
+          mkdir -p "$RUNNER_TEMP/crylo-windows-dependency-audit"
+          C:/msys64/usr/bin/bash.exe -lc 'cat /tmp/crylo-msys2-pinned/VERIFIED-ARCHIVE-SHA256SUMS.txt' > "$RUNNER_TEMP/crylo-windows-dependency-audit/VERIFIED-ARCHIVE-SHA256SUMS.txt"
+          test -s "$RUNNER_TEMP/crylo-windows-dependency-audit/VERIFIED-ARCHIVE-SHA256SUMS.txt"
+          for name in EXPECTED-PACKAGES.txt INSTALLED-PACKAGES.txt VERIFIED-SIGNATURES.txt; do
+            C:/msys64/usr/bin/bash.exe -lc "cat /tmp/crylo-msys2-pinned/$name" > "$RUNNER_TEMP/crylo-windows-dependency-audit/$name"
+            test -s "$RUNNER_TEMP/crylo-windows-dependency-audit/$name"
+          done
+      - name: Record artifact hashes and source revision
+        shell: cmd
+        run: |
+          mkdir "%RUNNER_TEMP%\crylo-windows-unsigned-audit"
+          git rev-parse HEAD > "%RUNNER_TEMP%\crylo-windows-unsigned-audit\SOURCE-COMMIT.txt"
+          certutil -hashfile build\win-x64\bin\CryLo-daemon.exe SHA256 > "%RUNNER_TEMP%\crylo-windows-unsigned-audit\DAEMON-SHA256.txt"
+          if errorlevel 1 exit /b 1
+          certutil -hashfile build\win-x64\bin\CryLo-wallet.exe SHA256 > "%RUNNER_TEMP%\crylo-windows-unsigned-audit\WALLET-SHA256.txt"
+          if errorlevel 1 exit /b 1
+          certutil -hashfile build\win-x64\bin\CryLo-wallet-rpc.exe SHA256 > "%RUNNER_TEMP%\crylo-windows-unsigned-audit\RPC-SHA256.txt"
+          if errorlevel 1 exit /b 1
+          echo CI validation only - not Pi1 signed > "%RUNNER_TEMP%\crylo-windows-unsigned-audit\UNSIGNED.txt"
+      - name: Record unsigned installer hashes and quarantine notice
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/crylo-windows-unsigned-audit"
+          test -s "electron/dist/CryLo Wallet Setup 1.1.1.exe"
+          test -s "electron/dist/CryLo Wallet 1.1.1.exe"
+          sha256sum electron/dist/*.exe > "$out/INSTALLER-SHA256SUMS.txt"
+          printf '%s\n' 'Unsigned diagnostic copy. Not a release. Never sign or publish unless all candidate gates pass.' > "$out/QUARANTINE-NOTICE.txt"
+      - name: Retain quarantined build snapshot before further tests
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crylo-testnet36-windows-x64-UNVERIFIED-diagnostic
+          path: |
+            build/win-x64/bin/CryLo-daemon.exe
+            build/win-x64/bin/CryLo-wallet.exe
+            build/win-x64/bin/CryLo-wallet-rpc.exe
+            build/electron-runtime/win/BINARY-MANIFEST.txt
+            build/electron-runtime/win/WINDOWS-BUILD-RUNTIME-MANIFEST.json
+            build/electron-runtime/win/*.dll
+            electron/dist/*.exe
+            electron/dist/win-unpacked/resources/**
+            ${{ runner.temp }}/crylo-windows-unsigned-audit/*
+            ${{ runner.temp }}/crylo-windows-dependency-audit/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
       - name: Compile and run real wallet storage roundtrip tests on Windows
         shell: bash
         run: |
@@ -332,29 +354,60 @@ jobs:
         run: |
           node -e "const fs=require('fs'),path=require('path'),c=require('crypto');const dir='build/electron-runtime/win';const v=JSON.parse(fs.readFileSync(path.join(dir,'WINDOWS-BUILD-RUNTIME-MANIFEST.json'),'utf8'));if(!Array.isArray(v.runtime)||v.runtime.length===0)throw Error('No Windows DLL closure');for(const x of v.runtime){const p=path.join(dir,x.file);const b=fs.readFileSync(p);const h=c.createHash('sha256').update(b).digest('hex');if(b.length!==x.size||h!==x.sha256)throw Error('Runtime DLL mismatch '+x.file);}console.log('PASS: exact '+v.runtime.length+' Windows DLLs retained for signable standalone bundle');"
           if errorlevel 1 exit /b 1
-      - name: Preserve authenticated dependency archive hashes
+      - name: Verify actual packaged Windows wallet source and runtime
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/crylo-windows-dependency-audit"
-          C:/msys64/usr/bin/bash.exe -lc 'cat /tmp/crylo-msys2-pinned/VERIFIED-ARCHIVE-SHA256SUMS.txt' > "$RUNNER_TEMP/crylo-windows-dependency-audit/VERIFIED-ARCHIVE-SHA256SUMS.txt"
-          test -s "$RUNNER_TEMP/crylo-windows-dependency-audit/VERIFIED-ARCHIVE-SHA256SUMS.txt"
-          for name in EXPECTED-PACKAGES.txt INSTALLED-PACKAGES.txt VERIFIED-SIGNATURES.txt; do
-            C:/msys64/usr/bin/bash.exe -lc "cat /tmp/crylo-msys2-pinned/$name" > "$RUNNER_TEMP/crylo-windows-dependency-audit/$name"
-            test -s "$RUNNER_TEMP/crylo-windows-dependency-audit/$name"
-          done
-      - name: Record artifact hashes and source revision
-        shell: cmd
-        run: |
-          mkdir "%RUNNER_TEMP%\crylo-windows-unsigned-audit"
-          git rev-parse HEAD > "%RUNNER_TEMP%\crylo-windows-unsigned-audit\SOURCE-COMMIT.txt"
-          certutil -hashfile build\win-x64\bin\CryLo-daemon.exe SHA256 > "%RUNNER_TEMP%\crylo-windows-unsigned-audit\DAEMON-SHA256.txt"
-          if errorlevel 1 exit /b 1
-          certutil -hashfile build\win-x64\bin\CryLo-wallet.exe SHA256 > "%RUNNER_TEMP%\crylo-windows-unsigned-audit\WALLET-SHA256.txt"
-          if errorlevel 1 exit /b 1
-          certutil -hashfile build\win-x64\bin\CryLo-wallet-rpc.exe SHA256 > "%RUNNER_TEMP%\crylo-windows-unsigned-audit\RPC-SHA256.txt"
-          if errorlevel 1 exit /b 1
-          echo CI validation only - not Pi1 signed > "%RUNNER_TEMP%\crylo-windows-unsigned-audit\UNSIGNED.txt"
+          export AUDIT_ASAR="$(cygpath -m "$GITHUB_WORKSPACE/electron/dist/win-unpacked/resources/app.asar")"
+          export AUDIT_NATIVE="$(cygpath -m "$GITHUB_WORKSPACE/build/win-x64/bin")"
+          export AUDIT_PLATFORM=win
+          test -s "$AUDIT_ASAR"
+          (cd electron && node --input-type=module <<'JS'
+          import { extractFile } from '@electron/asar';
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import crypto from 'node:crypto';
+          import { execFileSync } from 'node:child_process';
+          const asar = process.env.AUDIT_ASAR;
+          const resources = path.dirname(asar);
+          const root = path.resolve('..');
+          const equal = (a,b,label) => {
+            if (!a.equals(b)) throw Error('Packaged source mismatch: '+label);
+          };
+          const tracked = (...args) => execFileSync('git',['-C',root,'ls-files','-z','--',...args],{encoding:'utf8'}).split('\0').filter(Boolean);
+          const files = ['electron/main.js','electron/preload.js','electron/src/app.js','electron/src/index.html',...tracked('electron/security','electron/src/abis','electron/src/node-center').filter(f=>/\.(js|json)$/.test(f)&&!f.endsWith('.test.js'))];
+          for(const f of new Set(files)) {
+            equal(extractFile(asar,path.normalize(f.slice('electron/'.length))),fs.readFileSync(path.join(root,f)),f);
+          }
+          for(const f of tracked('node-operator/runtime/src','node-operator/runtime/abis','node-operator/runtime/package.json','node-operator/runtime/package-lock.json')) {
+            equal(fs.readFileSync(path.join(resources,'operator-runtime',f.slice('node-operator/runtime/'.length))),fs.readFileSync(path.join(root,f)),f);
+          }
+          for(const f of tracked('node-operator/protocol/schemas','node-operator/protocol/validation','node-operator/protocol/package.json','node-operator/protocol/package-lock.json')) {
+            equal(fs.readFileSync(path.join(resources,'protocol',f.slice('node-operator/protocol/'.length))),fs.readFileSync(path.join(root,f)),f);
+          }
+          const platform = process.env.AUDIT_PLATFORM;
+          const ext = platform==='win'?'.exe':'';
+          const native=path.join(resources,'bin',platform);
+          for(const file of ['CryLo-daemon'+ext,'CryLo-wallet-rpc'+ext]) {
+            const b=fs.readFileSync(path.join(native,file));
+            equal(b,fs.readFileSync(path.join(process.env.AUDIT_NATIVE,file)),file);
+            console.log('Verified native '+file+' SHA256 '+crypto.createHash('sha256').update(b).digest('hex'));
+          }
+          if(!fs.statSync(path.join(native,'BINARY-MANIFEST.txt')).size) throw Error('Missing native manifest');
+          const version=JSON.parse(fs.readFileSync(path.join(resources,'operator-runtime/package.json'),'utf8')).version;
+          if(version!=='2.0.5') throw Error('Unexpected node service version: '+version);
+          if(platform==='win') {
+            const manifest=JSON.parse(fs.readFileSync(path.join(native,'WINDOWS-BUILD-RUNTIME-MANIFEST.json'),'utf8'));
+            for(const dll of manifest.runtime) {
+              const b=fs.readFileSync(path.join(native,dll.file));
+              if(b.length!==dll.size||crypto.createHash('sha256').update(b).digest('hex')!==dll.sha256) throw Error('DLL mismatch '+dll.file);
+            }
+          }
+          console.log('PASS: '+new Set(files).size+' wallet and security source files; canonical ABI, node runtime '+version+' and native binaries match approved source/candidate.');
+          JS
+          )
+          test -n "$(find electron/dist -maxdepth 1 -type f -name '*.exe' -print -quit)"
+          rm -f "$RUNNER_TEMP/crylo-windows-unsigned-audit/QUARANTINE-NOTICE.txt"
       - name: Retain unsigned Windows candidate only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
