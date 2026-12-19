@@ -81,3 +81,111 @@ test('failed log scans cannot replace the last complete list with partial histor
   assert.match(main,/historyBlocks\.has\(item\.log\.blockNumber\)/);
   assert.match(renderer,/State\.activeTab === 'nexusTx' && document\.getElementById\('nexus-tx-list'\)/);
 });
+
+test('shared runtime validation coalesces concurrent requests, rejects stale validation and backs off on HTTP 429', async () => {
+  let now = 1000;
+  let loads = 0;
+  let pending = [];
+  const context = vm.createContext({
+    Date: class extends Date { static now() { return now; } },
+    assertPinnedTestnetNexusProfile() {},
+    loadNexusRuntimeConfig() {
+      loads++;
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    }
+  });
+  vm.runInContext(
+    main.slice(main.indexOf('const NEXUS_RUNTIME_CACHE_MS ='), main.indexOf('async function loadNexusRuntimeConfig()')) +
+    main.slice(main.indexOf('function clearNexusRuntimeConfig()'), main.indexOf("secureIpcHandle('nexus-runtime-status'")),
+    context
+  );
+  const get = (force = false) => vm.runInContext(`getNexusRuntimeConfig(${force})`, context);
+  const a = get(), b = get(), c = get(true);
+  assert.equal(loads, 1);
+  const runtime = { validated: true };
+  pending.shift().resolve(runtime);
+  assert.deepEqual(await Promise.all([a,b,c]), [runtime,runtime,runtime]);
+  assert.equal(await get(), runtime);
+  now += 60000;
+  const failure = get();
+  pending.shift().reject(new Error('HTTP 429 Too Many Requests'));
+  await assert.rejects(failure, /429/);
+  await assert.rejects(get(), /429/);
+  vm.runInContext('clearNexusRuntimeConfig()', context);
+  await assert.rejects(get(true), /429/);
+  assert.equal(loads, 2);
+  now += 30000;
+  const retry = get();
+  vm.runInContext('clearNexusRuntimeConfig()', context);
+  pending.shift().resolve(runtime);
+  await assert.rejects(retry, /invalidated/);
+  const fresh = get();
+  pending.shift().resolve(runtime);
+  assert.equal(await fresh, runtime);
+  assert.equal(loads, 4);
+});
+
+test('dashboard refreshes only visible heavy panels and defers all background RPCs during authorization', async () => {
+  const state = { activeTab: 'transactions' };
+  const calls = [];
+  const context = vm.createContext({
+    State: state, document: { getElementById: () => ({}) },
+    getLinkedNexusAddress: () => 'linked',
+    console,
+    ...Object.fromEntries([
+      'refreshNexusGasStatus', 'refreshNexusNativeGasBalance',
+      'refreshNexusWcryloBalance', 'refreshNexusStakedBalance',
+      'refreshNexusPendingRewards', 'refreshNexusNodeStatus',
+      'loadNexusTransactions', 'loadNexusBuyback'
+    ].map(name => [name, async () => calls.push(name)]))
+  });
+  vm.runInContext(renderer.slice(renderer.indexOf('let nexusRefreshPromise ='),
+    renderer.indexOf('function scheduleNexusDashboardRefresh')), context);
+  const refresh = () => vm.runInContext('refreshNexusDashboard()', context);
+  await refresh();
+  assert.deepEqual(calls, ['refreshNexusNativeGasBalance','refreshNexusWcryloBalance','refreshNexusStakedBalance']);
+  calls.length = 0;
+  state.activeTab = 'nexusNodes';
+  await refresh();
+  assert.ok(calls.includes('refreshNexusNodeStatus'));
+  assert.ok(!calls.includes('loadNexusBuyback'));
+  assert.ok(!calls.includes('refreshNexusGasStatus'));
+  calls.length = 0;
+  state.activeTab = 'nexusNfts';
+  await refresh();
+  assert.ok(calls.includes('loadNexusBuyback'));
+  assert.ok(!calls.includes('refreshNexusNodeStatus'));
+  calls.length = 0;
+  vm.runInContext('nexusNodeAuthorizationInProgress = true', context);
+  assert.equal((await refresh()).deferred, true);
+  assert.equal(calls.length, 0);
+});
+
+test('authorization button permits one in-flight request and refreshes only after completion', async () => {
+  const button = { disabled: false, textContent: '' };
+  let calls = 0, refreshes = 0, complete;
+  const context = vm.createContext({
+    nexusNodeRenewalRequired: true, nexusNodeAuthorizationInProgress: false,
+    State: { walletName: 'Main', address: 'bound' },
+    document: { getElementById: () => button },
+    window: { crylo: { nexusRenewNode: () => {
+      calls++;
+      return new Promise(resolve => { complete = resolve; });
+    } } },
+    alert() {}, console,
+    refreshNexusOperatorDashboard: async () => { refreshes++; }
+  });
+  vm.runInContext(renderer.slice(renderer.indexOf('async function authorizeNexusOperator()'),
+    renderer.indexOf('let nexusRegistrationInProgress =')), context);
+  const start = () => vm.runInContext('authorizeNexusOperator()', context);
+  const first = start();
+  await start();
+  assert.equal(calls, 1);
+  assert.equal(button.disabled, true);
+  assert.equal(refreshes, 0);
+  complete({ ok: true, status: 'RECOVERED', transactionSent: false, serviceRestarted: true, expiresAt: new Date().toISOString() });
+  await first;
+  assert.equal(button.disabled, false);
+  assert.equal(refreshes, 1);
+});
+

@@ -7,7 +7,8 @@ const path = require('node:path');
 const { ethers } = require('ethers');
 
 const {
-  NODE_STAKING
+  NODE_STAKING,
+  findActivationTransaction
 } = require('./node-activation-checkpoint');
 
 const {
@@ -264,19 +265,41 @@ async function activateAndStageNodeRenewal({
       directory: root, tier, owner, nodeId, nodeStaking: canonical,
       finalizationContract, activeAuthorizationPath: authPath, activeKeyPath: keyPath
     } : null;
-    let previous;
+    let previous, resumeHash = null;
     async function checkExpiredRecovery() {
       const nowMs = clock();
       const checked = inspectExpiredSession({ ...recovery, nowMs });
       const now = Math.floor(nowMs / 1000);
       const activation = await contract.getNodeActivationAt(owner, now);
-      if (BigInt(activation[1]) > BigInt(now) ||
-          await contract.isNodeRewardActiveAt(owner, now) !== false) {
-        throw new Error('On-chain authorization has not expired');
+      const issued = Number(activation[0]);
+      const expires = Number(activation[1]);
+      const active = await contract.isNodeRewardActiveAt(owner, now);
+      if (!Number.isSafeInteger(issued) || !Number.isSafeInteger(expires)) {
+        throw new Error('Invalid on-chain authorization checkpoint');
       }
-      return checked;
+      if (expires > now || active !== false) {
+        if (active !== true || expires <= now || issued > now ||
+            expires - issued !== 72 * 3600 || issued * 1000 < checked.expires) {
+          throw new Error('On-chain authorization has not expired or cannot be safely recovered');
+        }
+        // The local session is expired but a newer activation succeeded.
+        // Recover it without ever calling activateNode() a second time.
+        return { previous: checked, activation: { issued, expires } };
+      }
+      return { previous: checked, activation: null };
     }
-    if (recovery) previous = await checkExpiredRecovery();
+    let recoveryState;
+    if (recovery) {
+      recoveryState = await checkExpiredRecovery();
+      previous = recoveryState.previous;
+      if (recoveryState.activation) {
+        resumeHash = await findActivationTransaction({
+          provider, walletAddress: owner,
+          issuedSeconds: recoveryState.activation.issued,
+          expiresSeconds: recoveryState.activation.expires
+        });
+      }
+    }
 
     const confirmed = await requestConfirmation(
       Object.freeze({
@@ -284,7 +307,8 @@ async function activateAndStageNodeRenewal({
         walletAddress: owner,
         nodeStaking: canonical,
         chainId: 5546,
-        activationHours: 72
+        activationHours: 72,
+        resumeExistingActivation: resumeHash !== null
       })
     );
 
@@ -301,37 +325,41 @@ async function activateAndStageNodeRenewal({
     if (recovery) {
       if (await stopForExpiredRecovery() !== true) throw new Error('Node Service is not stopped');
       const checked = await checkExpiredRecovery();
-      if (JSON.stringify(checked) !== JSON.stringify(previous)) {
+      if (JSON.stringify(checked) !== JSON.stringify(recoveryState)) {
         throw new Error('Expired credentials changed during confirmation');
       }
     }
 
-    const tx = await contract.activateNode();
+    let transactionHash = resumeHash;
+    if (!transactionHash) {
+      const tx = await contract.activateNode();
 
-    if (
-      !tx ||
-      typeof tx.hash !== 'string' ||
-      !/^0x[0-9a-fA-F]{64}$/.test(tx.hash) ||
-      typeof tx.wait !== 'function'
-    ) {
-      throw new Error(
-        'Invalid Nexus activation transaction response'
-      );
-    }
+      if (
+        !tx ||
+        typeof tx.hash !== 'string' ||
+        !/^0x[0-9a-fA-F]{64}$/.test(tx.hash) ||
+        typeof tx.wait !== 'function'
+      ) {
+        throw new Error(
+          'Invalid Nexus activation transaction response'
+        );
+      }
 
-    const receipt = await tx.wait(2);
+      transactionHash = tx.hash;
+      const receipt = await tx.wait(2);
 
-    if (
-      !receipt ||
-      Number(receipt.status) !== 1
-    ) {
-      const error = new Error(
-        'Node activation transaction did not succeed'
-      );
+      if (
+        !receipt ||
+        Number(receipt.status) !== 1
+      ) {
+        const error = new Error(
+          'Node activation transaction did not succeed'
+        );
 
-      error.transactionHash = tx.hash;
+        error.transactionHash = transactionHash;
 
-      throw error;
+        throw error;
+      }
     }
 
     try {
@@ -339,7 +367,7 @@ async function activateAndStageNodeRenewal({
         await stageFromConfirmedActivation({
           provider,
           checkpointContract: contract,
-          transactionHash: tx.hash,
+          transactionHash,
           signer,
           tier,
           directory: root,
@@ -354,7 +382,7 @@ async function activateAndStageNodeRenewal({
 
       return Object.freeze({
         ...staged,
-        transactionSent: true,
+        transactionSent: resumeHash === null,
         serviceRestarted: false
       });
     } catch (cause) {
@@ -364,7 +392,7 @@ async function activateAndStageNodeRenewal({
         { cause }
       );
 
-      error.transactionHash = tx.hash;
+      error.transactionHash = transactionHash;
 
       throw error;
     }
@@ -376,3 +404,4 @@ async function activateAndStageNodeRenewal({
 module.exports = Object.freeze({
   activateAndStageNodeRenewal
 });
+

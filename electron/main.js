@@ -88,6 +88,18 @@ const NEXUS_RUNTIME_CACHE_MS = 60_000;
 
 let nexusRuntimeCache = null;
 let nexusRuntimeLoadedAt = 0;
+let nexusRuntimeInFlight = null;
+let nexusRuntimeGeneration = 0;
+let nexusRuntimeRetryAt = 0;
+let nexusRuntimeRetryDelay = 30_000;
+
+function isNexusRateLimit(error) {
+  return [
+    error?.message, error?.shortMessage, error?.reason, error?.status,
+    error?.statusCode, error?.response?.status, error?.response?.statusCode,
+    error?.info?.responseStatus, error?.info?.error?.message
+  ].some(value => /\b429\b|too many requests|rate.limit/i.test(String(value || '')));
+}
 
 const REQUIRED_NEXUS_CONTRACTS = [
   'wCryLo',
@@ -113,8 +125,12 @@ const OPTIONAL_NEXUS_CONTRACTS = [
 
 async function getNexusRuntimeConfig(forceRefresh = false) {
   assertPinnedTestnetNexusProfile();
+  if (nexusRuntimeInFlight) return nexusRuntimeInFlight;
   const now = Date.now();
 
+  if (now < nexusRuntimeRetryAt) {
+    throw new Error('Nexus rate limited (HTTP 429); waiting before retrying');
+  }
   if (
     !forceRefresh &&
     nexusRuntimeCache &&
@@ -122,16 +138,47 @@ async function getNexusRuntimeConfig(forceRefresh = false) {
   ) {
     return nexusRuntimeCache;
   }
+  const generation = nexusRuntimeGeneration;
+  nexusRuntimeInFlight = (async () => {
+    try {
+      const runtime = await loadNexusRuntimeConfig();
+      if (generation !== nexusRuntimeGeneration) {
+        throw new Error('Nexus runtime validation was invalidated');
+      }
+      nexusRuntimeCache = runtime;
+      nexusRuntimeLoadedAt = Date.now();
+      nexusRuntimeRetryAt = 0;
+      nexusRuntimeRetryDelay = 30_000;
+      return runtime;
+    } catch (error) {
+      nexusRuntimeCache = null;
+      nexusRuntimeLoadedAt = 0;
+      if (isNexusRateLimit(error)) {
+        nexusRuntimeRetryAt = Date.now() + nexusRuntimeRetryDelay;
+        nexusRuntimeRetryDelay = Math.min(nexusRuntimeRetryDelay * 2, 300_000);
+      }
+      throw error;
+    }
+  })();
+  try {
+    return await nexusRuntimeInFlight;
+  } finally {
+    nexusRuntimeInFlight = null;
+  }
+}
 
+async function loadNexusRuntimeConfig() {
   const response = await fetch(
     `${bridgeApiEndpoint()}/nexus/bridge-config`,
     {
+      signal: AbortSignal.timeout(15_000),
       headers: {
         Accept: 'application/json'
       }
     }
   );
 
+  if (response.status === 429) throw new Error('Nexus configuration HTTP 429 Too Many Requests');
   const raw = await response.text();
 
   let data;
@@ -295,13 +342,11 @@ async function getNexusRuntimeConfig(forceRefresh = false) {
     generatedAt: data.generatedAt
   });
 
-  nexusRuntimeCache = runtime;
-  nexusRuntimeLoadedAt = now;
-
   return runtime;
 }
 
 function clearNexusRuntimeConfig() {
+  nexusRuntimeGeneration++;
   nexusRuntimeCache = null;
   nexusRuntimeLoadedAt = 0;
 }
@@ -1135,28 +1180,27 @@ secureIpcHandle('nexus-scan-nfts', async (_, linkedAddress) => {
     const owned = [];
 
     for (let tokenId = 0; tokenId < nextTokenId; tokenId++) {
+      let owner;
       try {
-        const owner = await nft.ownerOf(tokenId);
-
-        if (owner.toLowerCase() !== normalizedLinked) {
-          continue;
-        }
-
-        const code = await nft.getMintCode(tokenId);
-        const codeHash = ethers.keccak256(ethers.toUtf8Bytes(code));
-        const poolData = await vault.codePools(codeHash);
-
-        owned.push({
-          tokenId,
-          owner,
-          code,
-          eligible: !!poolData[0],
-          codePool: formatWcryloUnits(poolData[1]),
-          redeemed: poolData[2].toString()
-        });
-      } catch (_) {
-        // Burned, nonexistent, or unreadable token; skip it.
+        owner = await nft.ownerOf(tokenId);
+      } catch (error) {
+        // Only a contract rejection can mean a burned or nonexistent token.
+        if (isNexusRateLimit(error) || error.code !== 'CALL_EXCEPTION') throw error;
+        continue;
       }
+      if (owner.toLowerCase() !== normalizedLinked) continue;
+      const code = await nft.getMintCode(tokenId);
+      const codeHash = ethers.keccak256(ethers.toUtf8Bytes(code));
+      const poolData = await vault.codePools(codeHash);
+
+      owned.push({
+        tokenId,
+        owner,
+        code,
+        eligible: !!poolData[0],
+        codePool: formatWcryloUnits(poolData[1]),
+        redeemed: poolData[2].toString()
+      });
     }
 
     return {
@@ -5141,15 +5185,20 @@ secureIpcHandle(
               await dialog.showMessageBox(mainWindow, {
                 type: 'question',
                 buttons: [
-                  expiredRecovery ? 'Authorize Node' : 'Renew Node',
+                  details.resumeExistingActivation ? 'Complete Authorization' :
+                    expiredRecovery ? 'Authorize Node' : 'Renew Node',
                   'Cancel'
                 ],
                 defaultId: 1,
                 cancelId: 1,
                 title: 'Renew CryLoNexus Node',
                 message:
-                  `Renew ${details.tier} activation for 72 hours?`,
+                  details.resumeExistingActivation
+                    ? `Complete the existing ${details.tier} authorization?`
+                    : `Renew ${details.tier} activation for 72 hours?`,
                 detail:
+                  details.resumeExistingActivation
+                    ? 'The activation is already on Nexus. No new transaction or gas payment will be submitted. After verifying the existing receipt, the expired session is preserved and a fresh verified session is selected.' :
                   'This submits a Nexus activation transaction. ' +
                   (expiredRecovery
                     ? 'The expired session is preserved and a fresh verified session is selected. The Node Service will restart.'
@@ -5169,8 +5218,15 @@ secureIpcHandle(
       }
 
       if (staged.status === 'RECOVERED') {
-        const restarted = await controlOperatorService('start');
-        return { ok: true, ...staged, serviceRestarted: restarted.service?.running === true };
+        // Credential selection has already committed. A rate-limited
+        // service start must not misreport that authorization as failed.
+        try {
+          const restarted = await controlOperatorService('start');
+          return { ok: true, ...staged, serviceRestarted: restarted.service?.running === true };
+        } catch (error) {
+          console.error('Node authorization committed; service start failed:', error?.shortMessage || error?.message);
+          return { ok: true, ...staged, serviceRestarted: false };
+        }
       }
       return { ok: true, ...staged };
     } catch (error) {
@@ -5790,7 +5846,9 @@ async function getLatestGasEpoch(gm, walletAddress) {
         eligible: !!eligible,
         claimed: !!claimed
       };
-    } catch (_) {}
+    } catch (error) {
+      if (isNexusRateLimit(error) || error.code !== 'CALL_EXCEPTION') throw error;
+    }
   }
 
   return {
@@ -5822,7 +5880,9 @@ async function getClaimableGasEpoch(gm, walletAddress) {
       if (eligible && !claimed) {
         return epochId;
       }
-    } catch (_) {}
+    } catch (error) {
+      if (isNexusRateLimit(error) || error.code !== 'CALL_EXCEPTION') throw error;
+    }
   }
 
   return null;
@@ -6358,3 +6418,4 @@ secureIpcHandle('nexus-transactions', async (_, linkedAddress) => {
       ? 'Nexus rate limited (429)' : 'Nexus transaction history unavailable' };
   }
 });
+

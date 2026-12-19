@@ -425,3 +425,68 @@ test('Operator: recovery preserves unfinished peer windows and sends no transact
     assert.equal(fs.readFileSync(peer, 'utf8'), contents);
   } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
 });
+
+for (const tier of ['Operator', 'Validator']) {
+  for (const caseName of ['resume', 'cancel', 'one confirmation', 'ambiguous event',
+    'wrong transaction', 'changed activation']) {
+    test(`${tier}: existing activation ${caseName} never submits another transaction`, async () => {
+      const f = await fixture(tier, true);
+      try {
+        const oldAuth = fs.readFileSync(f.authPath);
+        const oldKey = fs.readFileSync(f.keyPath);
+        let changed = false, consent = false, stopped = false;
+        f.options.activationContract.getNodeActivationAt = async () => [
+          BigInt(START + (changed ? 1 : 0)), BigInt(START + AUTH + (changed ? 1 : 0))
+        ];
+        f.options.activationContract.isNodeRewardActiveAt = async () => true;
+        f.provider.getBlock = async number => {
+          if (number === BLOCK_HASH) return { hash: BLOCK_HASH, number: 120, timestamp: START };
+          const height = number === 'latest' ? 125 : number;
+          return { number: height, timestamp: height < 120 ? START - (120 - height) :
+            height <= 121 ? START : START + height - 121 };
+        };
+        f.provider.getLogs = async filter => {
+          assert.equal(filter.address, NODE_STAKING);
+          assert.equal(filter.fromBlock, 120);
+          assert.equal(filter.toBlock, 121);
+          const log = { ...f.receipt.logs[0], blockNumber: 120, transactionHash: TX_HASH };
+          return caseName === 'ambiguous event' ? [log, log] : [log];
+        };
+        if (caseName === 'one confirmation') f.provider.getBlockNumber = async () => 120;
+        if (caseName === 'wrong transaction') {
+          const tx = await f.provider.getTransaction();
+          f.provider.getTransaction = async () => ({ ...tx, data: '0x12345678' });
+        }
+        const opts = {
+          ...f.options, stopForExpiredRecovery: async () => { stopped = true; return true; },
+          requestConfirmation: async details => {
+            assert.equal(details.resumeExistingActivation, true);
+            consent = true;
+            if (caseName === 'changed activation') changed = true;
+            return caseName !== 'cancel';
+          }
+        };
+        if (caseName === 'resume') {
+          const result = await activateAndStageNodeRenewal(opts);
+          assert.equal(result.status, 'RECOVERED');
+          assert.equal(result.transactionSent, false);
+          assert.equal(result.transactionHash, TX_HASH);
+          assert.equal(result.expiresAt, new Date((START + AUTH) * 1000).toISOString());
+          assert.equal(consent, true);
+          assert.equal(stopped, true);
+          assert.equal(fs.existsSync(path.join(f.directory, 'active-' + tier.toLowerCase() + '-session.json')), true);
+        } else if (caseName === 'cancel') {
+          assert.equal((await activateAndStageNodeRenewal(opts)).status, 'CANCELLED');
+          assert.equal(stopped, false);
+        } else {
+          await assert.rejects(activateAndStageNodeRenewal(opts));
+          assert.equal(fs.existsSync(path.join(f.directory, 'active-' + tier.toLowerCase() + '-session.json')), false);
+        }
+        assert.equal(f.sendCount(), 0);
+        assert.deepEqual(fs.readFileSync(f.authPath), oldAuth);
+        assert.deepEqual(fs.readFileSync(f.keyPath), oldKey);
+      } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
+    });
+  }
+}
+

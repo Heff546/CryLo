@@ -36,6 +36,75 @@ function safeSeconds(value, name) {
   return seconds;
 }
 
+// Locate a previously accepted activation without scanning unrelated
+// transaction history or submitting a new transaction. Block timestamps
+// are nondecreasing; search the exact timestamp range, including ties.
+async function findActivationTransaction({
+  provider, walletAddress, issuedSeconds, expiresSeconds
+}) {
+  const owner = ethers.getAddress(walletAddress);
+  const issued = safeSeconds(issuedSeconds, 'activation start');
+  const expires = safeSeconds(expiresSeconds, 'activation expiry');
+  if (expires - issued !== ACTIVATION_SECONDS) {
+    fail('invalid activation recovery interval');
+  }
+  const head = await provider.getBlock('latest');
+  if (!head || !Number.isSafeInteger(head.number) || head.number < 0 ||
+      safeSeconds(head.timestamp, 'latest block time') < issued) {
+    fail('activation block unavailable');
+  }
+  const timestamps = new Map([[head.number, Number(head.timestamp)]]);
+  async function timestamp(number) {
+    if (!timestamps.has(number)) {
+      const block = await provider.getBlock(number);
+      if (!block || block.number !== number) fail('activation search block unavailable');
+      timestamps.set(number, safeSeconds(block.timestamp, 'search block time'));
+    }
+    return timestamps.get(number);
+  }
+  // Locate the first block at or after a timestamp.
+  async function lowerBound(target, low, high) {
+    while (low < high) {
+      const mid = low + Math.floor((high - low) / 2);
+      if (await timestamp(mid) < target) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+  // A recent renewal is normally close to the tip. Bracket it first so
+  // recovering a quiet testnet does not need a full-chain binary search.
+  let low = head.number;
+  let step = 1;
+  while (low > 0 && await timestamp(low) >= issued) {
+    low = Math.max(0, head.number - step);
+    step *= 2;
+  }
+  const first = await lowerBound(issued, low, head.number);
+  if (await timestamp(first) !== issued) fail('activation timestamp not found');
+  const last = (await lowerBound(issued + 1, first, head.number + 1)) - 1;
+  // Some RPCs have strict log range limits. Never perform an unbounded scan.
+  if (last < first || last - first >= 256) fail('activation timestamp range unavailable');
+  const logs = await provider.getLogs({
+    address: NODE_STAKING,
+    topics: iface.encodeFilterTopics('NodeActivationRenewed', [owner]),
+    fromBlock: first, toBlock: last
+  });
+  const matches = logs.filter(log => {
+    if (log.removed || ethers.getAddress(log.address) !== NODE_STAKING ||
+        log.blockNumber < first || log.blockNumber > last) return false;
+    const parsed = iface.parseLog(log);
+    return parsed?.name === 'NodeActivationRenewed' &&
+      ethers.getAddress(parsed.args.account) === owner &&
+      Number(parsed.args.activatedAt) === issued &&
+      Number(parsed.args.expiresAt) === expires;
+  });
+  if (matches.length !== 1 ||
+      !/^0x[0-9a-fA-F]{64}$/.test(matches[0].transactionHash)) {
+    fail('unique existing activation transaction not found');
+  }
+  return matches[0].transactionHash;
+}
+
 async function resolveConfirmedNodeActivation({
   provider: suppliedProvider,
   contract: suppliedContract,
@@ -269,5 +338,7 @@ async function resolveConfirmedNodeActivation({
 
 module.exports = Object.freeze({
   NODE_STAKING,
+  findActivationTransaction,
   resolveConfirmedNodeActivation
 });
+

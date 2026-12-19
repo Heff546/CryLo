@@ -469,8 +469,12 @@ function openMainScreen() {
 }
 
 let nexusRefreshPromise = null;
+let nexusNodeAuthorizationInProgress = false;
 
 async function refreshNexusDashboard() {
+  if (nexusNodeAuthorizationInProgress) {
+    return { ok: true, deferred: true, results: [] };
+  }
   // Prevent the timer, button, and transaction handlers from launching
   // overlapping Nexus refreshes.
   if (nexusRefreshPromise) {
@@ -479,18 +483,24 @@ async function refreshNexusDashboard() {
 
   nexusRefreshPromise = (async () => {
     const refreshTasks = [
-      ['native CRYLO gas', refreshNexusGasStatus],
+      ['native CRYLO gas', State.activeTab === 'nexus'
+        ? refreshNexusGasStatus : refreshNexusNativeGasBalance],
       ['wCryLo balance', refreshNexusWcryloBalance],
-      ['staked balance', refreshNexusStakedBalance],
-      ['pending rewards', refreshNexusPendingRewards],
-      ['node status', refreshNexusNodeStatus]
+      ['staked balance', refreshNexusStakedBalance]
     ];
+    if (State.activeTab === 'nexus') {
+      refreshTasks.push(['pending rewards', refreshNexusPendingRewards]);
+    }
+    if (State.activeTab === 'nexusNodes') {
+      refreshTasks.push(['node status', refreshNexusNodeStatus]);
+    }
 
     if (State.activeTab === 'nexusTx' && document.getElementById('nexus-tx-list')) {
       refreshTasks.push(['Nexus transactions', loadNexusTransactions]);
     }
 
     if (
+      State.activeTab === 'nexusNfts' &&
       document.getElementById('nexus-nft-list') &&
       getLinkedNexusAddress()
     ) {
@@ -1149,8 +1159,14 @@ function switchTab(tab) {
         );
       });
   }
-  if (tab === 'nexusTx') loadNexusTransactions();
-  if (tab === 'nexusNfts') loadSavedNexusLinkedAddress();
+  if (tab === 'nexusTx' && !nexusNodeAuthorizationInProgress) loadNexusTransactions();
+  if (tab === 'nexusNfts') {
+    loadSavedNexusLinkedAddress().then(() => {
+      if (State.activeTab === 'nexusNfts' && !nexusNodeAuthorizationInProgress) {
+        return refreshNexusDashboard();
+      }
+    }).catch(error => console.error('Nexus NFT tab refresh failed:', error));
+  }
 }
 
 async function switchWallet() {
@@ -1660,6 +1676,7 @@ async function stopMining() {
   if (mode) mode.style.display = 'none';
 }
 async function loadNexusBuyback() {
+  if (State.activeTab !== 'nexusNfts' || nexusNodeAuthorizationInProgress) return;
   const statusEl = document.getElementById('nexus-status');
   const listEl = document.getElementById('nexus-nft-list');
 
@@ -1672,11 +1689,12 @@ async function loadNexusBuyback() {
   }
 
   statusEl.textContent = 'Scanning CryLo Nexus NFTs...';
-  listEl.innerHTML = '';
 
   try {
     const result = await window.crylo.nexusScanNfts(linkedAddress);
 
+    if (State.activeTab !== 'nexusNfts' || nexusNodeAuthorizationInProgress ||
+        getLinkedNexusAddress().toLowerCase() !== linkedAddress.toLowerCase()) return;
     if (!result.ok) {
       statusEl.textContent = result.error || 'Scan failed.';
       return;
@@ -1718,10 +1736,11 @@ async function loadNexusBuyback() {
     });
 
   } catch (err) {
-    if (openBtn) openBtn.disabled = false;
-    if (openLoading) openLoading.classList.add('hidden');
     console.error(err);
-    statusEl.textContent = 'Failed to load Nexus NFTs.';
+    if (State.activeTab === 'nexusNfts' && !nexusNodeAuthorizationInProgress &&
+        getLinkedNexusAddress().toLowerCase() === linkedAddress.toLowerCase()) {
+      statusEl.textContent = 'Failed to load Nexus NFTs.';
+    }
   }
 }
 
@@ -3916,7 +3935,7 @@ function renderNexusNodeCenterSnapshot({
     nextState,
     {
       actionRunning:
-        nexusOperatorServiceActionRunning
+        nexusOperatorServiceActionRunning || nexusNodeAuthorizationInProgress
     }
   );
 
@@ -3940,7 +3959,7 @@ function rerenderCurrentNexusNodeCenter() {
     currentNexusNodeCenterState,
     {
       actionRunning:
-        nexusOperatorServiceActionRunning
+        nexusOperatorServiceActionRunning || nexusNodeAuthorizationInProgress
     }
   );
 }
@@ -4022,6 +4041,7 @@ function renderNexusInstallationDetails(
 let nexusNodeRenewalRequired = false;
 
 async function refreshNexusOperatorDashboard() {
+  if (nexusNodeAuthorizationInProgress) return;
   // Serialize Node Center refreshes from tab navigation, timers and actions.
   // Never let a late request replace a newer registration verdict.
   if (nexusNodeCenterRefreshPromise) {
@@ -4128,6 +4148,7 @@ async function refreshNexusOperatorDashboardOnce() {
         .nexusOperatorInstallationStatus()
     ]);
 
+    if (nexusNodeAuthorizationInProgress) return;
     if (!result || result.ok === false) {
       nexusNodeRenewalRequired = false;
       console.error(
@@ -4677,6 +4698,8 @@ async function controlNexusOperatorService(action) {
 
 
 async function authorizeNexusOperator() {
+  if (nexusNodeAuthorizationInProgress) return;
+  nexusNodeAuthorizationInProgress = true;
   try {
     const button =
       document.getElementById(
@@ -4713,7 +4736,9 @@ async function authorizeNexusOperator() {
 
     alert(
       (result.status === 'RECOVERED'
-        ? (result.serviceRestarted ? 'Node authorized for 72 hours and restarted.\n\n' : 'Node authorized for 72 hours. Start the Node Service to resume.\n\n')
+        ? (result.transactionSent === false
+          ? (result.serviceRestarted ? 'Existing authorization completed and Node Service restarted.\n\n' : 'Existing authorization completed. Start the Node Service to resume.\n\n')
+          : (result.serviceRestarted ? 'Node authorized for 72 hours and restarted.\n\n' : 'Node authorized for 72 hours. Start the Node Service to resume.\n\n'))
         : renewal
           ? 'Node renewal staged. The existing session remains active.\n\n'
           : 'Node authorized for 72 hours.\n\n') +
@@ -4722,7 +4747,6 @@ async function authorizeNexusOperator() {
       ).toLocaleString()}`
     );
 
-    await refreshNexusOperatorDashboard();
   } catch (error) {
     console.error(
       'Operator authorization failed:',
@@ -4734,6 +4758,7 @@ async function authorizeNexusOperator() {
       'Unable to authorize this node'
     );
   } finally {
+    nexusNodeAuthorizationInProgress = false;
     const button =
       document.getElementById(
         'nexus-authorize-operator-btn'
@@ -4746,6 +4771,7 @@ async function authorizeNexusOperator() {
           ? 'Renew 72-Hour Authorization'
           : 'Authorize Node for 72 Hours';
     }
+    await refreshNexusOperatorDashboard();
   }
 }
 
@@ -5583,3 +5609,4 @@ window.App = {
   burnNexusNFT,
   initMiningTab
 };
+
