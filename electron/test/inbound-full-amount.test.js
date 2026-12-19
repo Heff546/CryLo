@@ -20,10 +20,10 @@ test('native RPC serialization preserves atomic integers without rounding', () =
   assert.match(main,/method === 'transfer_split'\s*\? exactNativeTransferParams\(params\)/);
 });
 
-test('100, 150.00000000001 and 100000 CryLo each use one exact private bridge request and one wallet call', async () => {
+test('100, 150.00000000001 and 100000 CryLo each use one exact private bridge request and one bounded deposit call', async () => {
   const decimal = renderer.slice(renderer.indexOf('function decimalToAtomic('),renderer.indexOf('function fmt('));
-  const start = renderer.slice(renderer.indexOf('async function startCryLoBridgeIn()'),renderer.indexOf('let cryloBridgePollTimer'));
-  for(const [amount,atomic] of [['100','10000000000000'],['150.00000000001','15000000000001'],['100000','10000000000000000']]) {
+  const start = renderer.slice(renderer.indexOf('let bridgeSubmitInProgress'),renderer.indexOf('let cryloBridgePollTimer'));
+  for(const [amount,atomic] of [['50','5000000000000'],['100','10000000000000'],['200','20000000000000'],['150.00000000001','15000000000001'],['100000','10000000000000000']]) {
     const requests=[],transfers=[],saved=[],errors=[];
     const context = vm.createContext({
       CRYLO_DECIMALS:11, State:{address:'test-native'},console,
@@ -34,7 +34,7 @@ test('100, 150.00000000001 and 100000 CryLo each use one exact private bridge re
       saveCryLoBridgePending:p=>saved.push(JSON.parse(JSON.stringify(p))),
       pollCryLoBridgeStatus(){},setBridgeFailure:(d,e)=>errors.push(e),
       window:{crylo:{bridgeRequest:async p=>{requests.push(p);return {ok:true,paymentId:'id',integratedAddress:'test-deposit'};},
-        walletRpc:async (method,params)=>{transfers.push({method,params});return {ok:true,result:{tx_hash_list:['hash']}};}}}
+        bridgeDeposit:async (paymentId)=>{transfers.push(paymentId);assert.equal(saved.at(-1).deposits[0].submissionState,'unknown');return {ok:true,tx_hash_list:['a'.repeat(64),'b'.repeat(64)]};}}}
     });
     vm.runInContext(decimal+'\nfunction cryloToAtomic(a){return decimalToAtomic(a,11,"CRYLO")}\n'+start,context);
     await vm.runInContext('startCryLoBridgeIn()',context);
@@ -42,7 +42,8 @@ test('100, 150.00000000001 and 100000 CryLo each use one exact private bridge re
     assert.equal(requests.length,1);
     assert.equal(transfers.length,1);
     assert.equal(requests[0].amountAtomic,atomic);
-    assert.equal(transfers[0].params.destinations[0].amount,atomic);
+    assert.equal(transfers[0],'id');
+    assert.equal(saved.at(-1).deposits[0].cryloTxs.length,2);
     assert.equal(saved.at(-1).submissionComplete,true);
     assert.equal(saved.at(-1).deposits[0].amount,amount);
   }

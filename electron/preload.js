@@ -116,6 +116,9 @@ contextBridge.exposeInMainWorld('crylo', {
   bridgeRequest: (payload) =>
     ipcRenderer.invoke('bridge-request', payload),
 
+  bridgeDeposit: (paymentId) =>
+    ipcRenderer.invoke('bridge-deposit', paymentId),
+
   bridgeStatus: (paymentId) =>
     ipcRenderer.invoke('bridge-status', paymentId),
 

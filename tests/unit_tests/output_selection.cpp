@@ -31,6 +31,10 @@
 #include "gtest/gtest.h"
 
 #include "wallet/wallet2.h"
+#include "cryptonote_core/tx_sanity_check.h"
+#include "cryptonote_config.h"
+#include <set>
+#include <cmath>
 #include <string>
 
 static tools::wallet2::transfer_container make_transfers_container(size_t N)
@@ -116,7 +120,9 @@ TEST(select_outputs, gamma)
   MKOFFSETS(300000, 1);
   tools::gamma_picker picker(offsets);
   std::vector<double> ages(100000);
-  double age_scale = 120. * (offsets.size() / (double)n_outs);
+  // Convert synthetic output ages using the network's actual block target.
+  const double age_scale = static_cast<double>(DIFFICULTY_TARGET_V2) *
+      (offsets.size() / static_cast<double>(n_outs));
   for (size_t i = 0; i < ages.size(); )
   {
     uint64_t o = picker.pick();
@@ -124,7 +130,7 @@ TEST(select_outputs, gamma)
       continue;
     ages[i] = (n_outs - 1 - o) * age_scale;
     ASSERT_GE(ages[i], 0);
-    ASSERT_LE(ages[i], offsets.size() * 120);
+    ASSERT_LE(ages[i], offsets.size() * static_cast<double>(DIFFICULTY_TARGET_V2));
     ++i;
   }
   double median = epee::misc_utils::median(ages);
@@ -147,7 +153,7 @@ TEST(select_outputs, density)
     uint64_t o = picker.pick();
     if (o >= n_outs)
       continue;
-    auto it = std::lower_bound(offsets.begin(), offsets.end(), o);
+    auto it = std::upper_bound(offsets.begin(), offsets.end(), o);
     auto idx = std::distance(offsets.begin(), it);
     ASSERT_LT(idx, picks.size());
     ++picks[idx];
@@ -191,7 +197,7 @@ TEST(select_outputs, same_distribution)
     uint64_t o = picker.pick();
     if (o >= n_outs)
       continue;
-    auto it = std::lower_bound(offsets.begin(), offsets.end(), o);
+    auto it = std::upper_bound(offsets.begin(), offsets.end(), o);
     auto idx = std::distance(offsets.begin(), it);
     ASSERT_LT(idx, chain_picks.size());
     ++chain_picks[idx];
@@ -217,4 +223,70 @@ TEST(select_outputs, same_distribution)
   avg_dev /= 100;
   MDEBUG("avg_dev: " << avg_dev);
   ASSERT_LT(avg_dev, 0.02);
+}
+
+
+// Preserve the privacy gate for the large-spend failures observed on testnet v4.
+// These are synthetic index sets with the observed aggregate counts, not
+// transaction data or a reproduction of the wallet's full ring construction.
+TEST(crylo_ringct_large_spend, observed_overlap_remains_rejected)
+{
+  constexpr uint64_t available = 18321;
+  const auto synthetic_recent_indices = [](size_t count) {
+    std::set<uint64_t> result;
+    for (size_t i = 0; i < count; ++i)
+      result.insert(14000 + i);
+    return result;
+  };
+  ASSERT_FALSE(cryptonote::tx_sanity_check(synthetic_recent_indices(1792), 2464, available));
+  ASSERT_FALSE(cryptonote::tx_sanity_check(synthetic_recent_indices(1408), 1804, available));
+
+  // Integer rounding follows the existing gate. Use recent synthetic indices
+  // to isolate the uniqueness check from the independent median-age check.
+  for (const size_t total : {size_t{2464}, size_t{1804}})
+  {
+    const size_t minimum = total * 8 / 10;
+    ASSERT_FALSE(cryptonote::tx_sanity_check(synthetic_recent_indices(minimum - 1), total, available));
+    ASSERT_TRUE(cryptonote::tx_sanity_check(synthetic_recent_indices(minimum), total, available));
+  }
+}
+
+TEST(crylo_ringct_large_spend, explicit_picker_window_bounds)
+{
+  // Synthetic cumulative output counts for a young chain. Distinguish the
+  // normal output maturity window and the existing mined-output exclusion.
+  std::vector<uint64_t> offsets(3701);
+  for (size_t i = 0; i < offsets.size(); ++i)
+    offsets[i] = 5 * (i + 1);
+  tools::gamma_picker normal(offsets);
+  tools::gamma_picker mined(offsets, 19.28, 1.0 / 1.61,
+      CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW);
+  ASSERT_EQ(offsets[offsets.size() - CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE],
+      normal.get_num_rct_outs());
+  ASSERT_EQ(offsets[offsets.size() - CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW],
+      mined.get_num_rct_outs());
+  ASSERT_LT(mined.get_num_rct_outs(), normal.get_num_rct_outs());
+}
+
+
+TEST(crylo_ringct_large_spend, cumulative_output_boundary)
+{
+  // Each synthetic block contributes five outputs. A sharply concentrated
+  // gamma distribution targets the first zero-based index of the newest
+  // eligible block, with ample margin from the adjacent integer indices.
+  std::vector<uint64_t> offsets(3701);
+  for (size_t i = 0; i < offsets.size(); ++i)
+    offsets[i] = 5 * (i + 1);
+  const double shape = 1.0e8;
+  const double seconds_per_output = DIFFICULTY_TARGET_V2 / 5.0;
+  const double age = CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE *
+      DIFFICULTY_TARGET_V2 + 4.5 * seconds_per_output;
+  tools::gamma_picker picker(offsets, shape, std::log(age) / shape);
+  const uint64_t end = picker.get_num_rct_outs();
+  for (size_t i = 0; i < 64; ++i)
+  {
+    const uint64_t picked = picker.pick();
+    ASSERT_GE(picked, end - 5);
+    ASSERT_LT(picked, end);
+  }
 }

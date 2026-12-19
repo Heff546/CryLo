@@ -2592,374 +2592,126 @@ function describeCryLoBridgeSubmissionFailure(pending) {
   };
 }
 
+let bridgeSubmitInProgress = false;
+
 async function startCryLoBridgeIn() {
+  if (bridgeSubmitInProgress) return;
+  bridgeSubmitInProgress = true;
   let pending = null;
+  let invoked = false;
 
   try {
     setBridgeButtonBusy('in', true);
-
-    setBridgeProgress(
-      'in',
-      1,
-      'Preparing bridge',
-      'Checking the CryLo and Nexus wallets.'
-    );
-
+    setBridgeProgress('in', 1, 'Preparing bridge', 'Checking the CryLo and Nexus wallets.');
     setBridgeStatus('checking wallet');
-
-    if (!(await ensureCryLoAddressLoaded())) {
-      throw new Error('Open a CryLo wallet first.');
-    }
-
+    if (!(await ensureCryLoAddressLoaded())) throw new Error('Open a CryLo wallet first.');
+    const walletName = State.walletName;
+    const sourceAddress = State.address;
     const nexusAddress = getLinkedNexusAddress();
-    if (!nexusAddress) {
-      throw new Error('Create/load the bound Nexus wallet first.');
-    }
-
+    if (!nexusAddress) throw new Error('Create/load the bound Nexus wallet first.');
     refreshBridgeAddressFields();
 
-    const amountText =
-      document.getElementById('bridge-amount')?.value || '';
-
-    const exactAmount = cryloToAtomic(amountText);
-    if (BigInt(exactAmount) > 18446744073709551615n) {
+    const amountText = (document.getElementById('bridge-amount')?.value || '').trim();
+    const amountAtomic = cryloToAtomic(amountText);
+    if (BigInt(amountAtomic) > 18446744073709551615n)
       throw new Error('Amount exceeds the native unsigned 64-bit atomic amount range.');
+    if (loadCryLoBridgePending()?.deposits?.length)
+      throw new Error('A CryLo → wCryLo bridge is already processing. Wait for it to finish.');
+
+    // One private intent for the entire exact amount. Main prepares and reviews
+    // bounded native transactions, then relays only after explicit approval.
+    const req = await window.crylo.bridgeRequest({ nexusAddress, cryloAddress: sourceAddress, amountAtomic });
+    if (!req.ok) {
+      // Recover a durable prior main-process journal if renderer storage was lost.
+      if (req.pending && req.pending.sourceAddress === sourceAddress) {
+        const previous = req.pending;
+        const previousAmount = formatCryLoBridgeAmount(BigInt(previous.amountAtomic));
+        pending = { version: 2, requestedAmount: previousAmount, requestedDepositCount: 1,
+          nexusAddress, cryloAddress: sourceAddress, submissionComplete: false,
+          submissionError: 'Recovering existing bridge; no new deposit submitted.',
+          createdAt: Date.now(), deposits: [{ paymentId: previous.paymentId,
+            integratedAddress: previous.destination, amount: previousAmount,
+            cryloTx: previous.hashes[0] || '', cryloTxs: previous.hashes,
+            processed: false, nexusTx: '', submissionState: 'unknown', lastStatusError: '' }] };
+        saveCryLoBridgePending(pending);
+        setBridgeProgress('in', 3, 'Checking existing bridge', pending.submissionError);
+        pollCryLoBridgeStatus();
+        return;
+      }
+      throw new Error(req.error || 'Bridge request failed.');
     }
+    if (State.walletName !== walletName || State.address !== sourceAddress)
+      throw new Error('Wallet changed; no deposit was sent.');
+    const paymentId = req.paymentId || req.payment_id;
+    const destination = req.integratedAddress || req.integrated_address;
+    if (!paymentId || !destination) throw new Error('Incomplete private bridge request.');
 
-    const existingPending = loadCryLoBridgePending();
+    setBridgeField('bridge-payment-id', paymentId);
+    setBridgeField('bridge-integrated-address', destination);
+    setBridgeField('bridge-nexus-tx', '—');
 
-    if (existingPending?.deposits?.length) {
-      throw new Error(
-        'A CryLo → wCryLo bridge is already processing. ' +
-        'Wait for it to finish before starting another bridge.'
-      );
-    }
-
-    // One private bridge intent for the entire requested amount. The native
-    // wallet may split its transaction internally, but all outputs share the
-    // same bridge payment identity and exact atomic amount.
-    const chunks = [amountText.trim()];
-
-    pending = {
-      version: 2,
-      requestedAmount: amountText,
-      requestedDepositCount: chunks.length,
-      nexusAddress,
-      cryloAddress: State.address,
-      deposits: [],
-      submissionComplete: false,
-      submissionError: '',
-      createdAt: Date.now(),
-      updatedAt: Date.now()
-    };
-
-    setBridgeStatus(
-      `preparing ${chunks.length} bridge deposit${chunks.length === 1 ? '' : 's'}`
-    );
-
-    setBridgeProgress(
-      'in',
-      1,
-      'Preparing bridge',
-      `${chunks.length} CryLo deposit${chunks.length === 1 ? '' : 's'} will be created.`
-    );
-
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkAmount = chunks[i];
-      const chunkText = String(chunkAmount);
-      const amountAtomic = cryloToAtomic(chunkText);
-
-      setBridgeStatus(
-        `creating deposit ${i + 1}/${chunks.length} for ${chunkText} CryLo`
-      );
-
-      setBridgeProgress(
-        'in',
-        1,
-        'Generating bridge deposit',
-        `Deposit ${i + 1} of ${chunks.length} · ${chunkText} CryLo`
-      );
-
-      const req = await window.crylo.bridgeRequest({
-        nexusAddress,
-        cryloAddress: State.address,
-        amountAtomic
-      });
-
-      if (!req.ok) {
-        const message =
-          req.error ||
-          `Bridge request ${i + 1} failed.`;
-
-        if (pending.deposits.length > 0) {
-          pending.submissionError = message;
-          pending.submissionComplete = false;
-          saveCryLoBridgePending(pending);
-
-          const partial =
-            describeCryLoBridgeSubmissionFailure(pending);
-
-          setBridgeStatus(
-            `partial bridge submitted — ${partial.submittedText} CryLo is processing`
-          );
-
-          setBridgeProgress(
-            'in',
-            3,
-            'Bridge partially submitted',
-            `${partial.submittedText} CryLo was sent and is still processing. ` +
-            `${partial.remainingText} CryLo was not submitted.`
-          );
-
-          pollCryLoBridgeStatus();
-          return;
-        }
-
-        throw new Error(message);
-      }
-
-      const bridgePaymentId =
-        req.paymentId ||
-        req.payment_id;
-
-      const bridgeSendAddress =
-        req.integratedAddress ||
-        req.integrated_address;
-
-      if (!bridgePaymentId || !bridgeSendAddress) {
-        const message =
-          'Bridge API did not return payment ID and integrated address.';
-
-        if (pending.deposits.length > 0) {
-          pending.submissionError = message;
-          pending.submissionComplete = false;
-          saveCryLoBridgePending(pending);
-          pollCryLoBridgeStatus();
-          return;
-        }
-
-        throw new Error(message);
-      }
-
-      if (i === 0) {
-        setBridgeField(
-          'bridge-payment-id',
-          bridgePaymentId
-        );
-
-        setBridgeField(
-          'bridge-integrated-address',
-          bridgeSendAddress
-        );
-
-        setBridgeField(
-          'bridge-nexus-tx',
-          '—'
-        );
-      }
-
-      const transferParams = {
-        destinations: [{
-          address: bridgeSendAddress,
-          amount: amountAtomic
-        }],
-        account_index: 0,
-        priority: 0,
-        unlock_time: 0,
-        get_tx_key: true
-      };
-
-      setBridgeStatus(
-        `sending deposit ${i + 1}/${chunks.length} for ${chunkText} CryLo`
-      );
-
-      setBridgeProgress(
-        'in',
-        2,
-        'Sending CryLo',
-        `Deposit ${i + 1} of ${chunks.length} is being submitted.`
-      );
-
-      const tx = await window.crylo.walletRpc(
-        'transfer_split',
-        transferParams,
-        120000
-      );
-
-      if (!tx.ok) {
-        const txError =
-          tx.error ||
-          `CryLo transfer ${i + 1} failed.`;
-
-        const isTimeout =
-          /timeout|timed out/i.test(txError);
-
-        if (isTimeout) {
-          /*
-           * A wallet-RPC timeout is ambiguous: the RPC response can be lost
-           * after the wallet has accepted the transfer. Preserve this payment
-           * ID and reconcile it with the authoritative bridge API instead of
-           * declaring the bridge failed.
-           */
-          pending.deposits.push({
-            paymentId: bridgePaymentId,
-            integratedAddress: bridgeSendAddress,
-            cryloTx: '',
-            amount: chunkText,
-            processed: false,
-            nexusTx: '',
-            submissionState: 'unknown',
-            lastStatusError: ''
-          });
-
-          pending.submissionError =
-            `Deposit ${i + 1} wallet response timed out. ` +
-            'Electron is checking the bridge before deciding whether it was sent.';
-
-          pending.submissionComplete = false;
-          saveCryLoBridgePending(pending);
-
-          setBridgeStatus(
-            `deposit ${i + 1} response timed out — reconciling bridge status`
-          );
-
-          setBridgeProgress(
-            'in',
-            3,
-            'Checking submitted bridge',
-            'The wallet response timed out. Electron will keep checking the bridge ' +
-            'instead of reporting a false failure.'
-          );
-
-          pollCryLoBridgeStatus();
-          return;
-        }
-
-        const message =
-          txError.includes('not enough money')
-            ? 'Not enough unlocked CryLo. Try a smaller amount.'
-            : txError;
-
-        if (pending.deposits.length > 0) {
-          pending.submissionError = message;
-          pending.submissionComplete = false;
-          saveCryLoBridgePending(pending);
-
-          const partial =
-            describeCryLoBridgeSubmissionFailure(pending);
-
-          setBridgeStatus(
-            `partial bridge submitted — ${partial.submittedText} CryLo is processing`
-          );
-
-          setBridgeProgress(
-            'in',
-            3,
-            'Bridge partially submitted',
-            `${partial.submittedText} CryLo was sent and is still processing. ` +
-            `${partial.remainingText} CryLo was not submitted.`
-          );
-
-          pollCryLoBridgeStatus();
-          return;
-        }
-
-        throw new Error(message);
-      }
-
-      const nativeResult = tx.result?.result || tx.result || {};
-      const txHashes = Array.isArray(nativeResult.tx_hash_list)
-        ? nativeResult.tx_hash_list.filter(hash => typeof hash === 'string' && hash)
-        : [nativeResult.tx_hash || nativeResult.txid].filter(Boolean);
-      const txHash = txHashes[0] || '';
-
-      pending.deposits.push({
-        paymentId: bridgePaymentId,
-        integratedAddress: bridgeSendAddress,
-        cryloTx: txHash,
-        cryloTxs: txHashes,
-        amount: chunkText,
-        processed: false,
-        nexusTx: '',
-        submissionState: 'submitted',
-        lastStatusError: ''
-      });
-
-      /*
-       * Persist after EVERY successful L1 transfer. If Electron closes or the
-       * next bridge request fails, already-sent funds remain recoverable.
-       */
-      saveCryLoBridgePending(pending);
-
-      setBridgeField(
-        'bridge-crylo-tx',
-        pending.deposits
-          .flatMap(deposit => deposit.cryloTxs?.length ? deposit.cryloTxs : [deposit.cryloTx || 'sent'])
-          .join(', ')
-      );
-    }
-
-    pending.submissionComplete = true;
-    pending.submissionError = '';
+    // Persist intent before invoking anything that might relay. A crash or lost
+    // IPC reply must not cause another request or pretend no funds were sent.
+    const deposit = { paymentId, integratedAddress: destination, cryloTx: '',
+      cryloTxs: [], amount: amountText, processed: false, nexusTx: '',
+      submissionState: 'unknown', lastStatusError: '' };
+    pending = { version: 2, requestedAmount: amountText, requestedDepositCount: 1,
+      nexusAddress, cryloAddress: sourceAddress, deposits: [deposit],
+      submissionComplete: false, submissionError: '', createdAt: Date.now() };
     saveCryLoBridgePending(pending);
-
-    setBridgeStatus(
-      `waiting for CryLo confirmations on ${pending.deposits.length} deposit${pending.deposits.length === 1 ? '' : 's'}`
-    );
-
-    setBridgeProgress(
-      'in',
-      3,
-      'Waiting for confirmations',
-      `${pending.deposits.length} deposit${pending.deposits.length === 1 ? '' : 's'} sent. ` +
-      'Confirming and minting wCryLo.'
-    );
-
-    pollCryLoBridgeStatus();
-  } catch (e) {
-    console.error(e);
-
-    /*
-     * Only report a hard failure when no L1 deposit has been submitted.
-     * Once a deposit exists, its result must be reconciled instead.
-     */
-    if (pending?.deposits?.length) {
-      pending.submissionError =
-        e.message ||
-        'Bridge submission stopped after one or more deposits were sent.';
-
-      pending.submissionComplete = false;
+    setBridgeStatus('preparing and reviewing native transactions');
+    setBridgeProgress('in', 2, 'Preparing CryLo deposit', amountText + ' CryLo · one private bridge request');
+    invoked = true;
+    const tx = await window.crylo.bridgeDeposit(paymentId);
+    if (!tx || (!tx.ok && tx.uncertain)) {
+      pending.submissionError = tx?.error || 'Bridge submission response unavailable. Checking existing deposit.';
+      deposit.cryloTxs = Array.isArray(tx?.tx_hash_list) ? tx.tx_hash_list : [];
+      deposit.cryloTx = deposit.cryloTxs[0] || '';
       saveCryLoBridgePending(pending);
-
-      const partial =
-        describeCryLoBridgeSubmissionFailure(pending);
-
-      setBridgeStatus(
-        `partial bridge submitted — ${partial.submittedText} CryLo is processing`
-      );
-
-      setBridgeProgress(
-        'in',
-        3,
-        'Bridge partially submitted',
-        `${partial.submittedText} CryLo was sent and is still processing. ` +
-        `${partial.remainingText} CryLo was not submitted.`
-      );
-
+      setBridgeProgress('in', 3, 'Checking incomplete submission', pending.submissionError);
       pollCryLoBridgeStatus();
       return;
     }
-
-    setBridgeStatus(
-      e.message ||
-      'Bridge failed.'
-    );
-
-    setBridgeFailure(
-      'in',
-      e.message ||
-      'Bridge failed.'
-    );
+    if (!tx.ok) {
+      // Main explicitly confirms that no native relay was attempted.
+      invoked = false;
+      saveCryLoBridgePending(null);
+      pending = null;
+      if (tx.cancelled) {
+        setBridgeStatus('Bridge cancelled; no CryLo submitted.');
+        setBridgeProgress('in', 1, 'Bridge cancelled', 'No CryLo submitted.');
+        setBridgeButtonBusy('in', false);
+        return;
+      }
+      throw new Error(tx.error || 'Native bridge preparation failed.');
+    }
+    if (!Array.isArray(tx.tx_hash_list) || !tx.tx_hash_list.length ||
+        tx.tx_hash_list.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/i.test(hash)) ||
+        new Set(tx.tx_hash_list.map(hash => hash.toLowerCase())).size !== tx.tx_hash_list.length)
+      throw new Error('Native bridge acknowledgment unavailable.');
+    deposit.cryloTxs = tx.tx_hash_list;
+    deposit.cryloTx = tx.tx_hash_list[0];
+    deposit.submissionState = 'submitted';
+    pending.submissionComplete = true;
+    saveCryLoBridgePending(pending);
+    setBridgeField('bridge-crylo-tx', deposit.cryloTxs.join(', '));
+    setBridgeStatus('waiting for CryLo confirmations on 1 bridge deposit');
+    setBridgeProgress('in', 3, 'Waiting for confirmations', amountText + ' CryLo submitted · confirming and minting wCryLo.');
+    pollCryLoBridgeStatus();
+  } catch (e) {
+    console.error(e);
+    if (invoked && pending?.deposits?.length) {
+      pending.submissionError = 'Bridge submission status unavailable. Checking the existing deposit; do not retry.';
+      pending.submissionComplete = false;
+      saveCryLoBridgePending(pending);
+      setBridgeProgress('in', 3, 'Checking incomplete submission', pending.submissionError);
+      pollCryLoBridgeStatus();
+      return;
+    }
+    setBridgeStatus(e.message || 'Bridge failed.');
+    setBridgeFailure('in', e.message || 'Bridge failed.');
+  } finally {
+    bridgeSubmitInProgress = false;
   }
 }
 
@@ -2973,7 +2725,7 @@ function pollCryLoBridgeStatus() {
   }
 
   const pollOnce = async () => {
-    if (cryloBridgePollBusy) return;
+    if (cryloBridgePollBusy || bridgeSubmitInProgress) return;
     cryloBridgePollBusy = true;
 
     try {
@@ -3190,7 +2942,9 @@ function pollCryLoBridgeStatus() {
         'in',
         3,
         pending.submissionError ? 'Checking incomplete submission' : 'Waiting for confirmations',
-        `${submittedAmount} CryLo submitted · ` +
+        (pending.deposits.some(deposit => deposit.submissionState === 'unknown')
+          ? `${submittedAmount} CryLo requested; submission is not verified · `
+          : `${submittedAmount} CryLo submitted · `) +
         `${processedCount}/${total} deposit${total === 1 ? '' : 's'} minted.` +
         (pending.submissionError ? ' ' + pending.submissionError : '') +
         (

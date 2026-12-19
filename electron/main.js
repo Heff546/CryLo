@@ -452,8 +452,9 @@ function makeLogger(name) {
 
 // ─── RPC helpers ─────────────────────────────────────────────────────────────
 const { exactNativeTransferParams } = require('./security/exact-native-transfer');
+const { executeBoundedBridge, inboundJournal, exactNativeResponse, validIntent } = require('./security/bridge-bounded-transfer');
 
-function rpcCall(port, method, params = {}, timeoutMs = 10000) {
+function rpcCall(port, method, params = {}, timeoutMs = 10000, exactIntegers = false) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({
       jsonrpc: '2.0',
@@ -479,7 +480,7 @@ function rpcCall(port, method, params = {}, timeoutMs = 10000) {
         res.on('data', (chunk) => { data += chunk; });
         res.on('end', () => {
           try {
-            const parsed = JSON.parse(data);
+            const parsed = exactIntegers ? exactNativeResponse(data) : JSON.parse(data);
             if (parsed.error) reject(new Error(parsed.error.message));
             else resolve(parsed.result);
           } catch (e) {
@@ -538,8 +539,8 @@ function daemonRpc(method, params = {}) {
   return rpcCall(DAEMON_RPC_PORT, method, params);
 }
 
-function walletRpc(method, params = {}, timeoutMs = 10000) {
-  return rpcCall(WALLET_RPC_PORT, method, params, timeoutMs);
+function walletRpc(method, params = {}, timeoutMs = 10000, exactIntegers = false) {
+  return rpcCall(WALLET_RPC_PORT, method, params, timeoutMs, exactIntegers);
 }
 
 // Poll until port responds or timeout
@@ -657,10 +658,21 @@ secureIpcHandle('daemon-rpc', async (_, method, params) => {
   catch (e) { return { ok: false, error: e.message }; }
 });
 
-// Wallet RPC
+// Serialize the reviewed bridge plan and relay against wallet mutation RPCs.
+let bridgeDepositActive = false;
+let walletMutationsInFlight = 0;
+const bridgeReadMethods = new Set([
+  'get_address', 'get_balance', 'get_height', 'get_transfers', 'get_transfer_by_txid',
+  'incoming_transfers', 'get_accounts', 'get_version', 'get_languages', 'validate_address'
+]);
 secureIpcHandle('wallet-rpc', async (_, method, params, timeoutMs) => {
-  try { return { ok: true,  result: await walletRpc(method, params, timeoutMs || 10000) }; }
+  const mutation = !bridgeReadMethods.has(method);
+  if (bridgeDepositActive && mutation)
+    return { ok: false, error: 'A CryLo bridge deposit is active. Wait for its result.' };
+  if (mutation) walletMutationsInFlight++;
+  try { return { ok: true, result: await walletRpc(method, params, timeoutMs || 10000) }; }
   catch (e) { return { ok: false, error: e.message }; }
+  finally { if (mutation) walletMutationsInFlight--; }
 });
 
 // List wallet files in wallet dir
@@ -1401,8 +1413,22 @@ secureIpcHandle('nexus-burn-for-crylo', async (_, amountText, walletName, cryloA
   }
 });
 
+let issuedBridgeIntent = null;
+let bridgeRequestActive = false;
 secureIpcHandle('bridge-request', async (_, payload) => {
+  if (bridgeRequestActive || bridgeDepositActive || shuttingDown)
+    return { ok: false, error: 'A bridge request is already active.' };
+  bridgeRequestActive = true;
   try {
+    const previous = inboundJournal(getUserDataPath()).read();
+    if (previous) {
+      const active = await walletRpc('get_address', { account_index: 0 });
+      const ownsPending = active?.address === previous.sourceAddress &&
+        payload?.cryloAddress === previous.sourceAddress;
+      return { ok: false, ...(ownsPending ? { pending: previous } : {}),
+        error: 'A previous bridge is awaiting verified minting. No new request created.' };
+    }
+    issuedBridgeIntent = null;
     await getNexusRuntimeConfig();
     const res = await fetch(`${bridgeApiEndpoint()}/bridge/request`, {
       method: 'POST',
@@ -1420,11 +1446,47 @@ secureIpcHandle('bridge-request', async (_, payload) => {
     // Never return the 256-bit status bearer capability to renderer localStorage.
     // If persistence fails, never expose this address for a native deposit.
     rememberBridgeStatusCapability(getUserDataPath(), data.paymentId, data.statusToken);
+    const intent = { paymentId: data.paymentId, sourceAddress: payload?.cryloAddress,
+      destination: data.integratedAddress, amountAtomic: payload?.amountAtomic };
+    if (!validIntent(intent) || data.amountAtomic !== intent.amountAtomic)
+      throw new Error('Private bridge request does not match the exact amount');
+    issuedBridgeIntent = Object.freeze(intent);
     const { statusToken, ...publicResult } = data;
     return { ok: true, ...publicResult };
   } catch (e) {
     return { ok: false, error: e.message };
+  } finally {
+    bridgeRequestActive = false;
   }
+});
+
+secureIpcHandle('bridge-deposit', async (_, paymentId) => {
+  if (bridgeRequestActive || bridgeDepositActive || walletMutationsInFlight || shuttingDown)
+    return { ok: false, error: 'Wallet busy; no new deposit was submitted.' };
+  const intent = issuedBridgeIntent;
+  if (!intent || intent.paymentId !== paymentId)
+    return { ok: false, error: 'No matching private bridge request; no transfer was submitted.' };
+  bridgeDepositActive = true;
+  issuedBridgeIntent = null;
+  try {
+    return await executeBoundedBridge({
+      intent,
+      rpc: (method, params, timeout) => {
+        if (shuttingDown) throw new Error('Wallet is shutting down');
+        return walletRpc(method, params, timeout, true);
+      },
+      network: () => daemonRpc('get_info'),
+      journal: inboundJournal(getUserDataPath()),
+      confirm: async opts => {
+        if (!mainWindow || mainWindow.isDestroyed() || shuttingDown) return false;
+        const result = await dialog.showMessageBox(mainWindow, {
+          type: 'question', buttons: ['Submit bridge deposit', 'Cancel'],
+          defaultId: 1, cancelId: 1, noLink: true, title: opts.title, message: opts.message
+        });
+        return result.response === 0 && !shuttingDown;
+      }
+    });
+  } finally { bridgeDepositActive = false; }
 });
 
 secureIpcHandle('bridge-status', async (_, paymentId) => {
@@ -1441,6 +1503,8 @@ secureIpcHandle('bridge-status', async (_, paymentId) => {
     if (!res.ok || !data?.ok) {
       return { ok: false, error: data?.error || `Bridge status HTTP ${res.status}` };
     }
+    // The authenticated private status proves that this exact full intent minted.
+    if (data.status === 'minted') inboundJournal(getUserDataPath()).clearMinted(paymentId);
     return { ok: true, status: data.status };
   } catch (e) {
     return { ok: false, error: e.message };

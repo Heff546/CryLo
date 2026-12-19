@@ -23,6 +23,7 @@ DEFAULT_TESTS = (
     'p2p', 'proofs', 'rpc_payment', 'sign_message', 'transfer', 'txpool',
     'uri', 'validate_address', 'wallet',
 )
+OPT_IN_TESTS = ('ringct_large_spend',)
 USAGE = 'usage: functional_tests_rpc.py <python> <srcdir> <builddir> [<tests-to-run> | all]'
 DAEMON_PORTS = tuple(range(18180, 18184))
 P2P_PORTS = tuple(range(18280, 18284))
@@ -43,9 +44,11 @@ def select_tests(requested):
         if requested != ['all']:
             raise ValueError('all cannot be combined with named RPC tests')
         return list(DEFAULT_TESTS)
-    invalid = [name for name in requested if name not in DEFAULT_TESTS]
+    invalid = [name for name in requested if name not in DEFAULT_TESTS + OPT_IN_TESTS]
     if invalid or len(requested) != len(set(requested)):
         raise ValueError('Unknown or duplicate RPC tests: ' + ', '.join(invalid or requested))
+    if 'ringct_large_spend' in requested and requested != ['ringct_large_spend']:
+        raise ValueError('ringct_large_spend requires a separate fresh session')
     return list(requested)
 
 

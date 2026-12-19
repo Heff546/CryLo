@@ -1110,7 +1110,9 @@ uint64_t gamma_picker::pick()
     return std::numeric_limits<uint64_t>::max(); // bad pick
   output_index = num_rct_outputs - 1 - output_index;
 
-  const uint64_t *it = std::lower_bound(begin, end, output_index);
+  // Cumulative output counts are exclusive ends; a zero-based index equal
+  // to a block's end belongs to the next nonempty block.
+  const uint64_t *it = std::upper_bound(begin, end, output_index);
   THROW_WALLET_EXCEPTION_IF(it == end, error::wallet_internal_error, "output_index not found");
   uint64_t index = std::distance(begin, it);
 
@@ -9765,6 +9767,9 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
             boost::join(o.second | boost::adaptors::transformed([](uint64_t out){return std::to_string(out);}), " "));
     }
 
+    // Use a conservative wallet-chain snapshot for the maturity check across all response chunks.
+    // An unlocked flag alone does not establish minimum ring-member age.
+    const uint64_t maturity_height = get_blockchain_current_height();
     // get the keys for those
     // the response can get large and end up rejected by the anti DoS limits, so chunk it if needed
     size_t offset = 0;
@@ -9791,7 +9796,14 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
 
       offset += chunk_size;
       for (size_t i = 0; i < chunk_daemon_resp.outs.size(); ++i)
-        daemon_resp.outs.push_back(std::move(chunk_daemon_resp.outs[i]));
+      {
+        auto &out = chunk_daemon_resp.outs[i];
+        // Retain the daemon's unlock check and additionally require the existing
+        // minimum age. Subtraction after the height guard avoids overflow.
+        out.unlocked = out.unlocked && out.height <= maturity_height &&
+            maturity_height - out.height >= CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE;
+        daemon_resp.outs.push_back(std::move(out));
+      }
     }
 
     std::unordered_map<uint64_t, uint64_t> scanty_outs;
@@ -11070,7 +11082,7 @@ bool wallet2::light_wallet_key_image_is_ours(const crypto::key_image& key_image,
 // This system allows for sending (almost) the entire balance, since it does
 // not generate spurious change in all txes, thus decreasing the instantaneous
 // usable balance.
-std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryptonote::tx_destination_entry> dsts, const size_t fake_outs_count, uint32_t priority, const std::vector<uint8_t>& extra, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices, const unique_index_container& subtract_fee_from_outputs)
+std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryptonote::tx_destination_entry> dsts, const size_t fake_outs_count, uint32_t priority, const std::vector<uint8_t>& extra, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices, const unique_index_container& subtract_fee_from_outputs, size_t max_inputs_per_tx)
 {
   //ensure device is let in NONE mode in any case
   hw::device &hwdev = m_account.get_device();
@@ -11213,6 +11225,9 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
 
   // throw if attempting a transaction with no destinations
   THROW_WALLET_EXCEPTION_IF(dsts.empty(), error::zero_destination);
+  // Keep the experimental batch path limited to its reviewed construction shape.
+  THROW_WALLET_EXCEPTION_IF(max_inputs_per_tx && (!use_rct || dsts.size() != 1 || !subtract_fee_from_outputs.empty()),
+    error::wallet_internal_error, "Bounded payment requires one RingCT destination and separately funded fees");
 
   // throw if subtract_fee_from_outputs has a bad index
   THROW_WALLET_EXCEPTION_IF(subtract_fee_from_outputs.size() && *subtract_fee_from_outputs.crbegin() >= dsts.size(),
@@ -11405,6 +11420,9 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
   while ((!dsts.empty() && dsts[0].amount > 0) || adding_fee || !preferred_inputs.empty() || should_pick_a_second_output(use_rct, txes.back().selected_transfers.size(), *unused_transfers_indices, *unused_dust_indices)) {
     TX &tx = txes.back();
 
+    THROW_WALLET_EXCEPTION_IF(max_inputs_per_tx && tx.selected_transfers.size() >= max_inputs_per_tx,
+      error::wallet_internal_error, "Input budget reached before fees could be funded");
+
     LOG_PRINT_L2("Start of loop with " << unused_transfers_indices->size() << " " << unused_dust_indices->size() << ", tx.dsts.size() " << tx.dsts.size());
     LOG_PRINT_L2("unused_transfers_indices: " << strjoin(*unused_transfers_indices, " "));
     LOG_PRINT_L2("unused_dust_indices: " << strjoin(*unused_dust_indices, " "));
@@ -11535,7 +11553,8 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
       else
       {
         const size_t estimated_rct_tx_weight = estimate_tx_weight(use_rct, tx.selected_transfers.size(), fake_outs_count, tx.dsts.size()+1, extra.size(), bulletproof, clsag, bulletproof_plus, bulletproof_plus_full_commit, use_view_tags);
-        try_tx = dsts.empty() || (estimated_rct_tx_weight >= TX_WEIGHT_TARGET(upper_transaction_weight_limit));
+        try_tx = dsts.empty() || (estimated_rct_tx_weight >= TX_WEIGHT_TARGET(upper_transaction_weight_limit)) ||
+          (max_inputs_per_tx && tx.selected_transfers.size() >= max_inputs_per_tx);
         THROW_WALLET_EXCEPTION_IF(try_tx && tx.dsts.empty(), error::tx_too_big, estimated_rct_tx_weight, upper_transaction_weight_limit);
       }
     }
@@ -11549,6 +11568,46 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
 
       auto try_carving_from_partial_payment = [&](uint64_t needed_fee, uint64_t available_for_fee)
       {
+        if (max_inputs_per_tx)
+        {
+          // Fee capacity belongs to this batch only. Recompute it from the
+          // selected inputs and actual destination instead of inheriting the
+          // preceding batch's fee/change or a provisional test transaction.
+          uint64_t batch_inputs = 0;
+          for (const size_t idx : tx.selected_transfers)
+            batch_inputs += m_transfers[idx].amount();
+          THROW_WALLET_EXCEPTION_IF(tx.dsts.size() != 1 || tx.dsts.front().amount > batch_inputs,
+            error::wallet_internal_error, "Invalid bounded payment accounting");
+          uint64_t capacity = batch_inputs - tx.dsts.front().amount;
+          if (capacity >= needed_fee)
+            return capacity;
+          const uint64_t shortfall = needed_fee - capacity;
+          // An unfinished payment can defer just the shortfall. If the last
+          // input slot is occupied, reopen even a fully allocated destination
+          // rather than trying to append an input beyond the budget.
+          if (shortfall < tx.dsts.front().amount &&
+              (!dsts.empty() || tx.selected_transfers.size() >= max_inputs_per_tx))
+          {
+            if (dsts.empty())
+            {
+              THROW_WALLET_EXCEPTION_IF(original_output_index != 1 || destination_index != 1,
+                error::wallet_internal_error, "Invalid bounded payment destination state");
+              dsts.push_back(tx.dsts.front());
+              dsts.front().amount = 0;
+              --original_output_index;
+              --destination_index;
+            }
+            THROW_WALLET_EXCEPTION_IF(dsts.size() != 1 ||
+              memcmp(&dsts.front().addr, &tx.dsts.front().addr, sizeof(dsts.front().addr)) ||
+              dsts.front().is_subaddress != tx.dsts.front().is_subaddress ||
+              shortfall > std::numeric_limits<uint64_t>::max() - dsts.front().amount,
+              error::wallet_internal_error, "Invalid bounded payment remainder");
+            tx.dsts.front().amount -= shortfall;
+            dsts.front().amount += shortfall;
+            capacity += shortfall;
+          }
+          return capacity;
+        }
         // The check against original_output_index is to ensure the last entry in tx.dsts is really
         // a partial payment. Otherwise multiple requested outputs to the same address could
         // fool this logic into thinking there is a partial payment.
@@ -11649,6 +11708,12 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
               detail::digit_split_strategy, tx_dust_policy(::config::DEFAULT_DUST_THRESHOLD), test_tx, test_ptx, use_view_tags);
           txBlob = t_serializable_object_to_blob(test_ptx.tx);
           needed_fee = calculate_fee(use_per_byte_fee, test_ptx.tx, txBlob.size(), base_fee, fee_quantization_mask);
+          if (max_inputs_per_tx && needed_fee > test_ptx.fee)
+          {
+            available_for_fee = try_carving_from_partial_payment(needed_fee, available_for_fee);
+            THROW_WALLET_EXCEPTION_IF(needed_fee > available_for_fee,
+              error::wallet_internal_error, "Bounded payment fee could not be funded");
+          }
           LOG_PRINT_L2("Made an attempt at a  final " << get_weight_string(test_ptx.tx, txBlob.size()) << " tx, with " << print_money(test_ptx.fee) <<
             " fee  and " << print_money(test_ptx.change_dts.amount) << " change");
         } while (needed_fee > test_ptx.fee && ++fee_tries < 10);
@@ -11672,6 +11737,11 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_2(std::vector<cryp
           LOG_PRINT_L2("We have more to pay, starting another tx");
           txes.push_back(TX());
           original_output_index = 0;
+          if (max_inputs_per_tx)
+          {
+            available_for_fee = 0;
+            needed_fee = 0;
+          }
         }
       }
     }
@@ -11843,7 +11913,7 @@ bool wallet2::sanity_check(const std::vector<wallet2::pending_tx> &ptx_vector, c
   return true;
 }
 
-std::vector<wallet2::pending_tx> wallet2::create_transactions_all(uint64_t below, const cryptonote::account_public_address &address, bool is_subaddress, const size_t outputs, const size_t fake_outs_count, uint32_t priority, const std::vector<uint8_t>& extra, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices)
+std::vector<wallet2::pending_tx> wallet2::create_transactions_all(uint64_t below, const cryptonote::account_public_address &address, bool is_subaddress, const size_t outputs, const size_t fake_outs_count, uint32_t priority, const std::vector<uint8_t>& extra, uint32_t subaddr_account, std::set<uint32_t> subaddr_indices, size_t max_inputs_per_tx)
 {
   std::vector<size_t> unused_transfers_indices;
   std::vector<size_t> unused_dust_indices;
@@ -11914,7 +11984,7 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_all(uint64_t below
     }
   }
 
-  return create_transactions_from(address, is_subaddress, outputs, unused_transfers_indices, unused_dust_indices, fake_outs_count, priority, extra);
+  return create_transactions_from(address, is_subaddress, outputs, unused_transfers_indices, unused_dust_indices, fake_outs_count, priority, extra, max_inputs_per_tx);
 }
 
 std::vector<wallet2::pending_tx> wallet2::create_transactions_single(const crypto::key_image &ki, const cryptonote::account_public_address &address, bool is_subaddress, const size_t outputs, const size_t fake_outs_count, uint32_t priority, const std::vector<uint8_t>& extra)
@@ -11938,7 +12008,7 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_single(const crypt
   return create_transactions_from(address, is_subaddress, outputs, unused_transfers_indices, unused_dust_indices, fake_outs_count, priority, extra);
 }
 
-std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const cryptonote::account_public_address &address, bool is_subaddress, const size_t outputs, std::vector<size_t> unused_transfers_indices, std::vector<size_t> unused_dust_indices, const size_t fake_outs_count, uint32_t priority, const std::vector<uint8_t>& extra)
+std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const cryptonote::account_public_address &address, bool is_subaddress, const size_t outputs, std::vector<size_t> unused_transfers_indices, std::vector<size_t> unused_dust_indices, const size_t fake_outs_count, uint32_t priority, const std::vector<uint8_t>& extra, size_t max_inputs_per_tx)
 {
   //ensure device is let in NONE mode in any case
   hw::device &hwdev = m_account.get_device();
@@ -12032,7 +12102,8 @@ std::vector<wallet2::pending_tx> wallet2::create_transactions_from(const crypton
     LOG_PRINT_L2("Considering whether to create a tx now, " << tx.selected_transfers.size() << " inputs, tx limit "
       << upper_transaction_weight_limit);
     const size_t estimated_rct_tx_weight = estimate_tx_weight(use_rct, tx.selected_transfers.size(), fake_outs_count, tx.dsts.size() + 2, extra.size(), bulletproof, clsag, bulletproof_plus, bulletproof_plus_full_commit, use_view_tags);
-    bool try_tx = (unused_dust_indices.empty() && unused_transfers_indices.empty()) || ( estimated_rct_tx_weight >= TX_WEIGHT_TARGET(upper_transaction_weight_limit));
+    bool try_tx = (unused_dust_indices.empty() && unused_transfers_indices.empty()) || ( estimated_rct_tx_weight >= TX_WEIGHT_TARGET(upper_transaction_weight_limit)) ||
+      (max_inputs_per_tx && tx.selected_transfers.size() >= max_inputs_per_tx);
 
     if (try_tx) {
       cryptonote::transaction test_tx;
