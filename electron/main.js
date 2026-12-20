@@ -1433,7 +1433,8 @@ secureIpcHandle('bridge-request', async (_, payload) => {
     const res = await fetch(`${bridgeApiEndpoint()}/bridge/request`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify({ ...payload, sponsorNativeFees: true }),
+      signal: AbortSignal.timeout(30000), redirect: 'error'
     });
     const raw = await res.text();
     let data;
@@ -1450,7 +1451,13 @@ secureIpcHandle('bridge-request', async (_, payload) => {
       destination: data.integratedAddress, amountAtomic: payload?.amountAtomic };
     if (!validIntent(intent) || data.amountAtomic !== intent.amountAtomic)
       throw new Error('Private bridge request does not match the exact amount');
-    issuedBridgeIntent = Object.freeze(intent);
+    const quote = data.nativeFeeSponsorship;
+    if (!quote || quote.version !== 1 || quote.paymentId !== intent.paymentId ||
+        quote.destination !== intent.destination || quote.amountAtomic !== intent.amountAtomic ||
+        typeof quote.maxFeeAtomic !== 'string' || !/^[1-9][0-9]{0,19}$/.test(quote.maxFeeAtomic) ||
+        BigInt(quote.maxFeeAtomic) > 18446744073709551615n)
+      throw new Error('Native bridge fee sponsorship unavailable; no CryLo submitted');
+    issuedBridgeIntent = Object.freeze({ ...intent, sponsorQuote: Object.freeze({ ...quote }) });
     const { statusToken, ...publicResult } = data;
     return { ok: true, ...publicResult };
   } catch (e) {
@@ -1479,6 +1486,23 @@ secureIpcHandle('bridge-deposit', async (_, paymentId) => {
       },
       network: () => daemonRpc('get_info'),
       journal: inboundJournal(getUserDataPath()),
+      sponsorship: {
+        quote: intent.sponsorQuote,
+        authorize: async authorization => {
+          if (shuttingDown) throw Error('Wallet is shutting down');
+          await getNexusRuntimeConfig();
+          const token = bridgeStatusCapability(getUserDataPath(), intent.paymentId);
+          const res = await fetch(`${bridgeApiEndpoint()}/bridge/request`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json',
+              'X-Bridge-Status-Token': token },
+            body: JSON.stringify({ operation: 'authorize-native-fee-sponsor-v1', ...authorization }),
+            signal: AbortSignal.timeout(30000), redirect: 'error'
+          });
+          if (!res.ok) throw Error('Treasury sponsorship unavailable');
+          return res.json();
+        }
+      },
       confirm: async opts => {
         if (!mainWindow || mainWindow.isDestroyed() || shuttingDown) return false;
         const result = await dialog.showMessageBox(mainWindow, {
@@ -6486,4 +6510,5 @@ secureIpcHandle('nexus-transactions', async (_, linkedAddress) => {
       ? 'Nexus rate limited (429)' : 'Nexus transaction history unavailable' };
   }
 });
+
 

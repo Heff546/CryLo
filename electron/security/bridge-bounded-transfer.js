@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { INPUT_BUDGET, checkedPlan } = require('./bounded-payment-plan');
+const { prepareSponsoredBridge, sponsorshipDigest } = require('./sponsored-bridge-plan');
 const { assertWindowsPrivatePath, protectNewDirectory, writeNewPrivateFile } = require('./renewal-private-storage');
 
 const PAYMENT = /^[0-9a-f]{16}$/i;
@@ -106,7 +107,7 @@ function inboundJournal(root) {
   };
 }
 
-async function executeBoundedBridge({ intent, rpc, network, confirm, journal }) {
+async function executeBoundedBridge({ intent, rpc, network, confirm, journal, sponsorship }) {
   let plan, recordAttempted = false, submitted = 0;
   try {
     if (!validIntent(intent)) throw new Error('Invalid bridge intent');
@@ -124,32 +125,62 @@ async function executeBoundedBridge({ intent, rpc, network, confirm, journal }) 
 
     await verifyWallet();
     const balance = await rpc('get_balance', { account_index: 0 });
-    const result = await rpc('transfer_split', {
+    let result, authorization;
+    if (sponsorship) {
+      const unlocked = balance.unlocked_balance;
+      if (typeof unlocked === 'number' && !Number.isSafeInteger(unlocked)) throw Error('Inexact balance');
+      ({ plan, authorization } = await prepareSponsoredBridge({ intent, quote: sponsorship.quote,
+        unlockedAtomic: String(unlocked), rpc }));
+    } else {
+      result = await rpc('transfer_split', {
       destinations: [{ address: intent.destination, amount: intent.amountAtomic }],
       account_index: 0, priority: 0, unlock_time: 0, ring_size: 22,
       do_not_relay: true, get_tx_keys: false, get_tx_hex: false,
       get_tx_metadata: true, max_inputs_per_tx: INPUT_BUDGET
     }, TIMEOUT);
-    plan = checkedPlan(result, { operation: 'payment', amountAtomic: intent.amountAtomic,
-      unlockedAtomic: balance.unlocked_balance });
+      plan = checkedPlan(result, { operation: 'payment', amountAtomic: intent.amountAtomic,
+        unlockedAtomic: balance.unlocked_balance });
+    }
     const summary = plan.summary;
     const approved = await confirm({
       title: 'Confirm CryLo bridge deposit',
-      message: [
+      message: (authorization ? [
+        'Deposit and Nexus receipt: ' + formatAtomic(intent.amountAtomic) + ' CryLo / wCryLo',
+        'Your fees: 0 CryLo',
+        'Your total debit: ' + formatAtomic(summary.totalAtomic) + ' CryLo',
+        'Gas Treasury contribution: ' + formatAtomic(authorization.treasuryContributionAtomic) + ' CryLo',
+        summary.inputCount + ' inputs across ' + summary.transactionCount + ' native transaction(s)',
+        'One private bridge request. Minting waits for both your deposit and the treasury contribution to confirm. Submission cannot be undone.'
+      ] : [
         'Deposit: ' + formatAtomic(summary.amountAtomic) + ' CryLo',
         'Total network fees: ' + formatAtomic(summary.feeAtomic) + ' CryLo',
         'Total debit: ' + formatAtomic(summary.totalAtomic) + ' CryLo',
         summary.inputCount + ' inputs across ' + summary.transactionCount + ' native transaction(s)',
         'One private bridge request. Transactions may confirm separately. Submission cannot be undone.'
-      ].join('\n\n')
+      ]).join('\n\n')
     });
     if (!approved) return { ok: false, cancelled: true, error: 'Bridge cancelled; no CryLo submitted.' };
 
     await verifyWallet();
     const fresh = await rpc('get_balance', { account_index: 0 });
     // Reuse the exact plan checker for current balance and all token validation.
-    checkedPlan(result, { operation: 'payment', amountAtomic: intent.amountAtomic,
-      unlockedAtomic: fresh.unlocked_balance });
+    if (authorization) {
+      const unlocked = fresh.unlocked_balance;
+      if ((typeof unlocked !== 'string' || !/^[0-9]+$/.test(unlocked)) &&
+          (typeof unlocked !== 'number' || !Number.isSafeInteger(unlocked) || unlocked < 0)) throw Error('Invalid balance');
+      if (BigInt(unlocked) < BigInt(summary.totalAtomic)) throw Error('Balance changed');
+      // The server reserves real native treasury funds for exactly these hashes
+      // and the original private request BEFORE the wallet journals or relays.
+      // Never expose transaction metadata to the API or renderer.
+      const ack = await sponsorship.authorize(authorization);
+      if (!ack || ack.ok !== true || ack.paymentId !== intent.paymentId ||
+          ack.authorizationDigest !== sponsorshipDigest(intent.destination, authorization))
+        throw Error('Native treasury sponsorship unavailable');
+      await verifyWallet();
+    } else {
+      checkedPlan(result, { operation: 'payment', amountAtomic: intent.amountAtomic,
+        unlockedAtomic: fresh.unlocked_balance });
+    }
     recordAttempted = true;
     journal.record(intent, summary.hashes);
 
@@ -172,3 +203,4 @@ async function executeBoundedBridge({ intent, rpc, network, confirm, journal }) 
 }
 
 module.exports = { executeBoundedBridge, inboundJournal, exactNativeResponse, validIntent };
+

@@ -1,0 +1,279 @@
+name: CryLo Testnet.39 Linux x64 unsigned candidate
+
+# Linux x64 only. Pi1 builds and tests ARM64; no signing, tags or publishing.
+on:
+  push:
+    branches:
+      - release/testnet37-unified
+    paths:
+      - .github/workflows/testnet39-linux-x64-unsigned.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crylo-testnet39-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux-native-candidates:
+    name: Native unsigned release candidate — ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, runner: ubuntu-22.04, arch: x64, machine: x86_64, jobs: '2' }
+    steps:
+      - name: Checkout approved CryLo source and submodules without credentials
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          set-safe-directory: false
+          submodules: recursive
+      - name: Pinned packaging Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.21.0
+      - name: Confirm exact platform and build inputs
+        shell: bash
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD
+          test -z "$(git status --porcelain --untracked-files=all)"
+          sh -n ./crylo
+          node --check scripts/release/crylo-release.js
+          node --check scripts/release/linux-native-update-preflight.js
+          node --check scripts/crylo.js
+          node --test security/tests/linux-native-update-preflight.test.js
+          test -s contrib/depends/packages/boost.mk
+          test -s contrib/depends/packages/openssl.mk
+          test -s contrib/depends/packages/hidapi.mk
+          test -s contrib/depends/packages/protobuf.mk
+          test -s contrib/depends/packages/zeromq.mk
+          echo 'PASS: clean exact branch source for Linux testnet candidate'
+      - name: Install locked wallet and node test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v24.21.0
+          npm install --global --no-audit --no-fund --ignore-scripts npm@12.1.0
+          test "$(npm --version)" = 12.1.0
+          npm ci --prefix electron --ignore-scripts --no-audit --no-fund
+          npm ci --prefix node-operator/runtime --ignore-scripts --no-audit --no-fund
+      - name: Verify latest wallet fixes and existing custody and node gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ "$RUNNER_OS" = macOS ]; then
+            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          elif [ "$RUNNER_OS" = Windows ]; then
+            export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
+            export TMP="$TEMP"
+          fi
+          node --check electron/main.js
+          node --check electron/src/app.js
+          node --check node-operator/runtime/src/main.js
+          (cd electron && node --test test/inbound-full-amount.test.js test/nexus-history-refresh.test.js test/private-bridge-protocol.test.js test/private-v3-protocol-compatibility.test.js test/renderer-security.test.js test/node-activation.test.js test/activate-and-stage-node-renewal.test.js test/confirmed-node-renewal.test.js test/node-renewal-staging.test.js test/validator-renewal-staging.test.js test/node-activation-checkpoint.test.js test/validator-reward-authorization.test.js test/node-center-*.test.js)
+          if [ "$RUNNER_OS" = macOS ]; then
+            (cd electron && node --test test/macos-installed-updater.test.js)
+          fi
+          (cd electron && node --test security/bounded-payment-plan.test.js security/bounded-wallet-operation.test.js security/consolidation-tracker.test.js security/bridge-bounded-transfer.test.js security/sponsored-bridge-plan.test.js security/nexus-onboarding-loop.test.js)
+          npm audit --prefix electron --omit=dev
+          npm audit --prefix node-operator/runtime --omit=dev
+          node --test scripts/tests/signed-update-contract.test.js electron/test/release-packaging-security.test.js
+          npm test --prefix node-operator/runtime
+          echo 'PASS: wallet, confirmed authorization, request coalescing, bridge custody, node service and updater gates'
+      - name: Provision host-only compilation utilities on disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config python3 perl make \
+            autoconf automake libtool bison flex gettext \
+            curl wget tar patch unzip file gcc-12 g++-12 binutils squashfs-tools
+          # Use GCC 12 for both pinned depends and CryLo's native build.
+          # The 22.04 system GLIBC remains the compatibility baseline.
+          toolchain="$RUNNER_TEMP/crylo-gcc12-bin"
+          mkdir -p "$toolchain"
+          ln -s /usr/bin/gcc-12 "$toolchain/gcc"
+          ln -s /usr/bin/g++-12 "$toolchain/g++"
+          ln -s /usr/bin/gcc-12 "$toolchain/cc"
+          ln -s /usr/bin/g++-12 "$toolchain/c++"
+          echo "$toolchain" >> "$GITHUB_PATH"
+          cmake --version | sed -n '1p'
+          make --version | sed -n '1p'
+          "$toolchain/gcc" --version | sed -n '1p'
+          "$toolchain/g++" --version | sed -n '1p'
+          python3 --version
+          df -h .
+          echo 'Only host build utilities are provisioned; CryLo native libraries must come from hash-pinned contrib/depends'
+      - name: Build CryLo native binaries and matching Electron output without signing
+        shell: bash
+        env:
+          CRYLO_JOBS: ${{ matrix.jobs }}
+          CC: gcc
+          CXX: g++
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          test "$(gcc -dumpversion | cut -d. -f1)" -ge 12
+          test "$(g++ -dumpversion | cut -d. -f1)" -ge 12
+          gcc --version | sed -n '1p'
+          g++ --version | sed -n '1p'
+          sh ./crylo release
+          test -s "build/linux-${{ matrix.arch }}/bin/CryLo-daemon"
+          test -s "build/linux-${{ matrix.arch }}/bin/CryLo-wallet"
+          test -s "build/linux-${{ matrix.arch }}/bin/CryLo-wallet-rpc"
+          echo 'PASS: shared CryLo release builder verified GLIBC/GLIBCXX/CXXABI for Debian Bookworm or earlier'
+          test -n "$(find electron/dist -maxdepth 1 -type f -name '*.AppImage' -print -quit)"
+          echo 'PASS: Linux native compilation and Electron release candidate from exact source'
+      - name: Audit newly built AppImage and DEB payloads against approved source
+        shell: bash
+        env:
+          TARGET: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code HEAD -- electron/main.js electron/preload.js electron/src electron/security node-operator/runtime/src node-operator/runtime/abis node-operator/runtime/package.json node-operator/runtime/package-lock.json node-operator/protocol/schemas node-operator/protocol/validation node-operator/protocol/package.json node-operator/protocol/package-lock.json
+          art="$GITHUB_WORKSPACE/electron/dist"
+          payload="$RUNNER_TEMP/testnet39-payload"
+          export AUDIT_NATIVE="$GITHUB_WORKSPACE/build/$TARGET/bin"
+          for name in CryLo-daemon CryLo-wallet CryLo-wallet-rpc; do test -s "$AUDIT_NATIVE/$name"; done
+          mkdir -p "$payload"
+          expected=1
+          if [[ "$TARGET" == linux-* ]]; then
+            export AUDIT_PLATFORM=linux
+            pkg="$(find "$art" -maxdepth 1 -type f -name '*.AppImage' -print)"
+            test -f "$pkg"
+            sha256sum "$pkg"
+            # Validate and extract SquashFS without executing the AppImage.
+            offset="$(python3 - "$pkg" <<'PYCODE'
+          import mmap, struct, subprocess, sys
+          with open(sys.argv[1], 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+              start=0
+              while True:
+                  pos=data.find(b'hsqs',start)
+                  if pos<0: raise SystemExit('AppImage SquashFS superblock missing')
+                  if pos+96<=len(data) and struct.unpack_from('<HH',data,pos+28)==(4,0):
+                      result=subprocess.run(['unsquashfs','-s','-o',str(pos),sys.argv[1]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                      if result.returncode==0:
+                          print(pos)
+                          break
+                  start=pos+4
+          PYCODE
+            )"
+            unsquashfs -no-progress -o "$offset" -d "$payload/appimage" "$pkg"
+            deb="$(find "$art" -maxdepth 1 -type f -name '*.deb' -print)"
+            if [ "$TARGET" = linux-x64 ] || [ -n "$deb" ]; then
+              test -f "$deb"
+              sha256sum "$deb"
+              dpkg-deb -x "$deb" "$payload/deb"
+              expected=2
+            fi
+          else
+            export AUDIT_PLATFORM=mac
+            pkg="$(find "$art" -maxdepth 1 -type f -name '*.pkg' -print)"
+            test -f "$pkg"
+            shasum -a 256 "$pkg"
+            pkgutil --expand-full "$pkg" "$payload/mac"
+          fi
+          count=0
+          while IFS= read -r archive; do
+            export AUDIT_ASAR="$archive"
+            echo "Auditing exact installer payload: $archive"
+            (cd electron && node --input-type=module <<'JS'
+          import { extractFile } from '@electron/asar';
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import crypto from 'node:crypto';
+          import { execFileSync } from 'node:child_process';
+          const asar = process.env.AUDIT_ASAR;
+          const resources = path.dirname(asar);
+          const root = path.resolve('..');
+          const equal = (a,b,label) => {
+            if (!a.equals(b)) throw Error('Packaged source mismatch: '+label);
+          };
+          const tracked = (...args) => execFileSync('git',['-C',root,'ls-files','-z','--',...args],{encoding:'utf8'}).split('\0').filter(Boolean);
+          const files = ['electron/main.js','electron/preload.js','electron/src/app.js','electron/src/index.html',...tracked('electron/security','electron/src/abis','electron/src/node-center').filter(f=>/\.(js|json)$/.test(f)&&!f.endsWith('.test.js'))];
+          for(const f of new Set(files)) {
+            if(process.env.AUDIT_PLATFORM==='mac' && f==='electron/security/macos-update-client.js') {
+              equal(fs.readFileSync(path.join(resources,'macos-update/macos-update-client.js')),fs.readFileSync(path.join(root,f)),f);
+            } else {
+              equal(extractFile(asar,path.normalize(f.slice('electron/'.length))),fs.readFileSync(path.join(root,f)),f);
+            }
+          }
+          for(const f of tracked('node-operator/runtime/src','node-operator/runtime/abis','node-operator/runtime/package.json','node-operator/runtime/package-lock.json')) {
+            equal(fs.readFileSync(path.join(resources,'operator-runtime',f.slice('node-operator/runtime/'.length))),fs.readFileSync(path.join(root,f)),f);
+          }
+          for(const f of tracked('node-operator/protocol/schemas','node-operator/protocol/validation','node-operator/protocol/package.json','node-operator/protocol/package-lock.json')) {
+            equal(fs.readFileSync(path.join(resources,'protocol',f.slice('node-operator/protocol/'.length))),fs.readFileSync(path.join(root,f)),f);
+          }
+          if(process.env.AUDIT_PLATFORM==='mac') for(const [src,dst] of [
+            ['scripts/release/macos-package-trust.js','macos-package-trust.js'],
+            ['scripts/release/macos-unsigned-update-stage.js','macos-unsigned-update-stage.js'],
+            ['scripts/release/keys/crylo-testnet-release-ed25519-public.pem','crylo-testnet-release-ed25519-public.pem'],
+            ['electron/security/macos-update-client.js','macos-update-client.js'],
+            ['scripts/release/macos-installed-update.js','macos-installed-update.js'],
+            ['scripts/release/macos-installed-release-state.js','macos-installed-release-state.js']
+          ]) {
+            equal(fs.readFileSync(path.join(resources,'macos-update',dst)),fs.readFileSync(path.join(root,src)),src);
+            console.log('PASS: exact external Mac update-trust resource '+dst);
+          }
+          const platform = process.env.AUDIT_PLATFORM;
+          const ext = platform==='win'?'.exe':'';
+          const native=path.join(resources,'bin',platform);
+          for(const file of ['CryLo-daemon'+ext,'CryLo-wallet-rpc'+ext]) {
+            const b=fs.readFileSync(path.join(native,file));
+            equal(b,fs.readFileSync(path.join(process.env.AUDIT_NATIVE,file)),file);
+            console.log('Verified native '+file+' SHA256 '+crypto.createHash('sha256').update(b).digest('hex'));
+          }
+          if(!fs.statSync(path.join(native,'BINARY-MANIFEST.txt')).size) throw Error('Missing native manifest');
+          const version=JSON.parse(fs.readFileSync(path.join(resources,'operator-runtime/package.json'),'utf8')).version;
+          if(version!=='2.0.5') throw Error('Unexpected node service version: '+version);
+          if(platform==='win') {
+            const manifest=JSON.parse(fs.readFileSync(path.join(native,'WINDOWS-BUILD-RUNTIME-MANIFEST.json'),'utf8'));
+            for(const dll of manifest.runtime) {
+              const b=fs.readFileSync(path.join(native,dll.file));
+              if(b.length!==dll.size||crypto.createHash('sha256').update(b).digest('hex')!==dll.sha256) throw Error('DLL mismatch '+dll.file);
+            }
+          }
+          console.log('PASS: '+new Set(files).size+' wallet and security source files; canonical ABI, node runtime '+version+' and native binaries match approved source/candidate.');
+          JS
+            )
+            count=$((count+1))
+          done < <(find "$payload" -type f -name app.asar -print)
+          test "$count" = "$expected"
+          echo "PASS: audited $count newly built installer payload(s) from $GITHUB_SHA"
+      - name: Record unsigned native output checksums and source commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/crylo-linux-release-validation"
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/SOURCE-COMMIT.txt"
+          find "build/linux-${{ matrix.arch }}/bin" -maxdepth 1 -type f -name 'CryLo-*' -print0 | \
+            LC_ALL=C sort -z | xargs -0 sha256sum > "$out/NATIVE-SHA256SUMS.txt"
+          test -s "$out/NATIVE-SHA256SUMS.txt"
+          echo 'CI only. No official Pi1 manifest signature or release publication.' > "$out/UNSIGNED-VALIDATION-NOTICE.txt"
+      - name: Upload unsigned CI artifacts only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crylo-testnet39-${{ matrix.name }}-unsigned-build
+          path: |
+            build/linux-${{ matrix.arch }}/bin/CryLo-daemon
+            build/linux-${{ matrix.arch }}/bin/CryLo-wallet
+            build/linux-${{ matrix.arch }}/bin/CryLo-wallet-rpc
+            electron/dist/*.AppImage
+            electron/dist/*.deb
+            ${{ runner.temp }}/crylo-linux-release-validation/*
+          if-no-files-found: error
+          retention-days: 30
