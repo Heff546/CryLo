@@ -453,6 +453,7 @@ function makeLogger(name) {
 // ─── RPC helpers ─────────────────────────────────────────────────────────────
 const { exactNativeTransferParams } = require('./security/exact-native-transfer');
 const { executeBoundedBridge, inboundJournal, exactNativeResponse, validIntent } = require('./security/bridge-bounded-transfer');
+const { executeBounded, journal: paymentJournal } = require('./security/bounded-wallet-operation');
 
 function rpcCall(port, method, params = {}, timeoutMs = 10000, exactIntegers = false) {
   return new Promise((resolve, reject) => {
@@ -658,8 +659,9 @@ secureIpcHandle('daemon-rpc', async (_, method, params) => {
   catch (e) { return { ok: false, error: e.message }; }
 });
 
-// Serialize the reviewed bridge plan and relay against wallet mutation RPCs.
+// Serialize approved native payment, consolidation and bridge plans against wallet mutation RPCs.
 let bridgeDepositActive = false;
+let boundedWalletActive = false;
 let walletMutationsInFlight = 0;
 const bridgeReadMethods = new Set([
   'get_address', 'get_balance', 'get_height', 'get_transfers', 'get_transfer_by_txid',
@@ -667,12 +669,44 @@ const bridgeReadMethods = new Set([
 ]);
 secureIpcHandle('wallet-rpc', async (_, method, params, timeoutMs) => {
   const mutation = !bridgeReadMethods.has(method);
-  if (bridgeDepositActive && mutation)
-    return { ok: false, error: 'A CryLo bridge deposit is active. Wait for its result.' };
+  if (['transfer', 'transfer_split', 'sweep_all', 'relay_tx', 'sweep_single', 'sweep_dust', 'submit_transfer'].includes(method))
+    return { ok: false, error: 'Use the approved CryLo payment or bridge flow.' };
+  if ((bridgeDepositActive || boundedWalletActive) && mutation)
+    return { ok: false, error: 'A CryLo wallet operation is active. Wait for its result.' };
   if (mutation) walletMutationsInFlight++;
   try { return { ok: true, result: await walletRpc(method, params, timeoutMs || 10000) }; }
   catch (e) { return { ok: false, error: e.message }; }
   finally { if (mutation) walletMutationsInFlight--; }
+});
+
+secureIpcHandle('bounded-wallet-operation', async (_, request) => {
+  if (bridgeRequestActive || bridgeDepositActive || boundedWalletActive || walletMutationsInFlight || shuttingDown)
+    return { ok: false, error: 'Wallet busy; no new payment was submitted.' };
+  boundedWalletActive = true;
+  try {
+    const pendingBridge = inboundJournal(getUserDataPath()).read();
+    if (pendingBridge && pendingBridge.sourceAddress === request?.sourceAddress)
+      return { ok: false, error: 'A prior bridge remains unresolved. No new payment was submitted.' };
+    return await executeBounded({
+      request,
+      rpc: (method, params, timeout) => {
+        if (shuttingDown) throw new Error('Wallet is shutting down');
+        return walletRpc(method, params, timeout, true);
+      },
+      network: () => daemonRpc('get_info'),
+      getJournal: address => paymentJournal(path.join(getUserDataPath(), 'bounded-payment-pending'), address),
+      confirm: async opts => {
+        if (!mainWindow || mainWindow.isDestroyed() || shuttingDown) return false;
+        const result = await dialog.showMessageBox(mainWindow, {
+          type: 'question', buttons: ['Submit transactions', 'Cancel'],
+          defaultId: 1, cancelId: 1, noLink: true, title: opts.title, message: opts.message
+        });
+        return result.response === 0 && !shuttingDown;
+      }
+    });
+  } catch (_) {
+    return { ok: false, error: 'Pending wallet operation could not be verified. No new payment was submitted.' };
+  } finally { boundedWalletActive = false; }
 });
 
 // List wallet files in wallet dir
@@ -1379,7 +1413,7 @@ secureIpcHandle('nexus-burn-for-crylo', async (_, amountText, walletName, cryloA
 let issuedBridgeIntent = null;
 let bridgeRequestActive = false;
 secureIpcHandle('bridge-request', async (_, payload) => {
-  if (bridgeRequestActive || bridgeDepositActive || shuttingDown)
+  if (bridgeRequestActive || bridgeDepositActive || boundedWalletActive || shuttingDown)
     return { ok: false, error: 'A bridge request is already active.' };
   bridgeRequestActive = true;
   try {
@@ -1391,6 +1425,9 @@ secureIpcHandle('bridge-request', async (_, payload) => {
       return { ok: false, ...(ownsPending ? { pending: previous } : {}),
         error: 'A previous bridge is awaiting verified minting. No new request created.' };
     }
+    if (typeof payload?.cryloAddress === 'string' && payload.cryloAddress.length <= 256 &&
+        paymentJournal(path.join(getUserDataPath(), 'bounded-payment-pending'), payload.cryloAddress).read())
+      return { ok: false, error: 'A prior native payment remains unresolved. Review payment history before bridging.' };
     issuedBridgeIntent = null;
     await getNexusRuntimeConfig();
     const res = await fetch(`${bridgeApiEndpoint()}/bridge/request`, {
@@ -1424,7 +1461,7 @@ secureIpcHandle('bridge-request', async (_, payload) => {
 });
 
 secureIpcHandle('bridge-deposit', async (_, paymentId) => {
-  if (bridgeRequestActive || bridgeDepositActive || walletMutationsInFlight || shuttingDown)
+  if (bridgeRequestActive || bridgeDepositActive || boundedWalletActive || walletMutationsInFlight || shuttingDown)
     return { ok: false, error: 'Wallet busy; no new deposit was submitted.' };
   const intent = issuedBridgeIntent;
   if (!intent || intent.paymentId !== paymentId)
@@ -1432,6 +1469,8 @@ secureIpcHandle('bridge-deposit', async (_, paymentId) => {
   bridgeDepositActive = true;
   issuedBridgeIntent = null;
   try {
+    if (paymentJournal(path.join(getUserDataPath(), 'bounded-payment-pending'), intent.sourceAddress).read())
+      return { ok: false, error: 'A prior native payment remains unresolved. No bridge transfer was submitted.' };
     return await executeBoundedBridge({
       intent,
       rpc: (method, params, timeout) => {
@@ -1449,6 +1488,8 @@ secureIpcHandle('bridge-deposit', async (_, paymentId) => {
         return result.response === 0 && !shuttingDown;
       }
     });
+  } catch (_) {
+    return { ok: false, error: 'Pending wallet operation could not be verified. No new bridge transfer was submitted.' };
   } finally { bridgeDepositActive = false; }
 });
 
