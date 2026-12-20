@@ -6,6 +6,8 @@
 >
 > Supported packages: Windows x64, Linux x64/ARM64, macOS Intel/Apple Silicon. macOS packages are unsigned/unnotarized. Use the [installation guide](https://crylo.network/participate/) and signed release manifest. Existing installations update with `crylo update`. Open the daemon before the wallet and keep it running.
 
+**Testnet security completion:** See [the Testnet security gates](docs/security/TESTNET_SECURITY_COMPLETION_GATES.md) for the L1 treasury-proof, Electron/Nexus private-bridge, staking, gas and proxy checks still required before Mainnet development.
+
 **For contributors:** See [Testnet-to-Mainnet source policy](docs/TESTNET_MAINNET_CONTRIBUTING.md) for which changes belong on `testnet`, which remain Mainnet-only, how Testnet V4 consensus is protected, and what evidence is still required before Mainnet release.
 
 CryLo is a privacy-focused, CryptoNote-derived Layer 1 for private payments and independent CPU solo mining. CryLoNexus is its companion Layer 2 execution network. Privacy-aware wallet and bridge controls do not make every EVM transaction confidential.
