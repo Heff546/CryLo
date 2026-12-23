@@ -71,3 +71,16 @@ guard, add a standard release dependency, or change consensus or existing
 runtime behavior. A prior fixture's historical verification is not proof
 of this testnet build.
 
+## Read-only native input inventory
+
+The existing authenticated `incoming_transfers` response now exposes two
+additional booleans, `key_image_known` and `key_image_partial`, copied
+from the wallet's existing transfer state. A custody reviewer must require
+known=true and partial=false, and independently compare the selected
+key image, amount, output identity, origin transaction and chain state.
+The original key_image field remains unchanged for existing callers.
+No new RPC method, signing capability, wallet credential, listener or
+consensus rule is introduced. Do not infer complete multisig input
+ownership from the presence of a hex key image alone. Native compilation
+and verification against an actual synchronized 3-of-4 testnet wallet
+are still required.

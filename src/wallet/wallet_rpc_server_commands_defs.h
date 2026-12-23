@@ -1061,6 +1061,10 @@ namespace wallet_rpc
     std::string tx_hash;
     cryptonote::subaddress_index subaddr_index;
     std::string key_image;
+    // Custody readers must distinguish a complete multisig key image from
+    // a partial or unknown key image. These expose existing wallet state.
+    bool key_image_known = false;
+    bool key_image_partial = true;
     std::string pubkey; // owned output public key found
     uint64_t block_height;
     bool frozen;
@@ -1073,6 +1077,8 @@ namespace wallet_rpc
       KV_SERIALIZE(tx_hash)
       KV_SERIALIZE(subaddr_index)
       KV_SERIALIZE(key_image)
+      KV_SERIALIZE(key_image_known)
+      KV_SERIALIZE(key_image_partial)
       KV_SERIALIZE(pubkey);
       KV_SERIALIZE(block_height)
       KV_SERIALIZE(frozen)
