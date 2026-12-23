@@ -105,3 +105,21 @@ if(NOT IOS)
 endif()
 
 add_subdirectory(api)
+
+
+# Offline, testnet-only custody proof helper. Explicit opt-in and target only;
+# not installed automatically and not included in ordinary wallet releases.
+option(CRYLO_BUILD_CUSTODY_PROOF "Build the testnet-only native custody proof helper" OFF)
+if(CRYLO_BUILD_CUSTODY_PROOF)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "Native custody proof helper requires reviewed Linux build")
+  endif()
+  monero_add_executable(native_custody_proof native_custody_proof.cpp)
+  target_link_libraries(native_custody_proof PRIVATE
+    wallet rpc_base cryptonote_core cncrypto common version
+    ${Boost_CHRONO_LIBRARY} ${Boost_SERIALIZATION_LIBRARY}
+    ${Boost_FILESYSTEM_LIBRARY} ${Boost_THREAD_LIBRARY}
+    ${CMAKE_THREAD_LIBS_INIT} ${EXTRA_LIBRARIES})
+  set_target_properties(native_custody_proof PROPERTIES
+    OUTPUT_NAME "CryLo-custody-proof" EXCLUDE_FROM_ALL TRUE)
+endif()

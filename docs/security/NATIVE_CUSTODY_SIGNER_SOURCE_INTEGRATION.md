@@ -41,3 +41,33 @@ on the existing test network, with explicit authorization and test funds.
 No signed release, network, wallet, mining, relay, or custody deployment
 is changed by this source commit. Do not use the experimental path for
 production custody.
+
+
+## Testnet-only offline proof helper
+
+The existing native-final-binding fixture from the private custody integration
+has been adapted as `src/wallet/native_custody_proof.cpp`. It uses TESTNET
+address parsing throughout, enforces unique JSON object fields, verifies the
+prepared/native transaction and exact recipient/change proofs, and supports
+initial, intermediate and fully signed verification. The intermediate checks
+construction and signer-set continuity, not a complete threshold signature.
+Only the final stage verifies the complete native RingCT signature and returns
+exact consensus transaction bytes/hash with the native signer public identities.
+
+The optional Linux CMake target `native_custody_proof` (binary
+`CryLo-custody-proof`) is disabled by default, excluded from the default build
+and not installed by the ordinary release installer. It is an offline
+verification tool, not a signing daemon or custody authorization. It accepts
+private input through stdin; never print, log, transmit or store its raw
+output or view-key material outside the protected signer boundary. It disables
+core dumps. Production custody and Windows configurations are not supported.
+
+The source has not yet been compiled against Testnet.39 integration or
+validated on the existing chain. Before use, verify the exact binary, real
+three-stage testnet signing and native signer enrollment, then integrate
+the durable separate authorization service, real ownership/evidence readers
+and recovery. This target does not enable the experimental wallet signing
+guard, add a standard release dependency, or change consensus or existing
+runtime behavior. A prior fixture's historical verification is not proof
+of this testnet build.
+
