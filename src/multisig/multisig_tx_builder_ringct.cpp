@@ -540,7 +540,7 @@ static void make_new_range_proofs(const int bp_version,
 
   if (bp_version == 3)
     sigs.bulletproofs.push_back(rct::bulletproof_PROVE(output_amounts, output_amount_masks));
-  else if (bp_version == 4)
+  else if (bp_version == 4 || bp_version == 5)
     sigs.bulletproofs_plus.push_back(rct::bulletproof_plus_PROVE(output_amounts, output_amount_masks));
 }
 //----------------------------------------------------------------------------------------------------------------------
@@ -560,9 +560,11 @@ static bool try_reconstruct_range_proofs(const int bp_version,
 
       new_range_proofs = original_range_proofs;
       new_range_proofs[0].V.resize(num_destinations);
-      const bool is_full = (bp_version == 4) && (sig_type == rct::RCTTypeBulletproofPlus_FullCommit);
+      const bool is_full =
+        (bp_version == 4 || bp_version == 5) &&
+        sig_type == rct::RCTTypeBulletproofPlus_FullCommit;
       for (std::size_t i = 0; i < num_destinations; ++i) {
-        if (bp_version == 4)
+        if (bp_version == 4 || bp_version == 5)
           new_range_proofs[0].V[i] = is_full ? rct::scalarmultKey(output_public_keys[i].mask, rct::INV_EIGHT) : output_public_keys[i].mask;
         else
           new_range_proofs[0].V[i] = rct::scalarmultKey(output_public_keys[i].mask, rct::INV_EIGHT);
@@ -577,8 +579,12 @@ static bool try_reconstruct_range_proofs(const int bp_version,
       return false;
     return rct::bulletproof_VERIFY(reconstructed_sigs.bulletproofs);
   }
-  else if (bp_version == 4)
+  else if (bp_version == 4 || bp_version == 5)
   {
+    if (bp_version == 5 &&
+        sig_type != rct::RCTTypeBulletproofPlus_FullCommit)
+      return false;
+
     if (not try_reconstruct_range_proofs(original_sigs.bulletproofs_plus, reconstructed_sigs.bulletproofs_plus))
       return false;
     return rct::bulletproof_plus_VERIFY(reconstructed_sigs.bulletproofs_plus);
@@ -603,7 +609,8 @@ static bool set_tx_rct_signatures(
 )
 {
   if (rct_config.bp_version != 3 &&
-      rct_config.bp_version != 4)
+      rct_config.bp_version != 4 &&
+      rct_config.bp_version != 5)
     return false;
   if (rct_config.range_proof_type != rct::RangeProofPaddedBulletproof)
     return false;
@@ -619,7 +626,15 @@ static bool set_tx_rct_signatures(
     rv.type = rct::RCTTypeCLSAG;
   else if (rct_config.bp_version == 4)
     rv.type = (unsigned_tx.rct_signatures.type == rct::RCTTypeBulletproofPlus_FullCommit) ? rct::RCTTypeBulletproofPlus_FullCommit : rct::RCTTypeBulletproofPlus;
+  else if (rct_config.bp_version == 5)
+    rv.type = rct::RCTTypeBulletproofPlus_FullCommit;
   else
+    return false;
+
+  if (reconstruction &&
+      rct_config.bp_version == 5 &&
+      unsigned_tx.rct_signatures.type !=
+          rct::RCTTypeBulletproofPlus_FullCommit)
     return false;
   rv.txnFee = fee;
   rv.message = rct::hash2rct(cryptonote::get_transaction_prefix_hash(unsigned_tx));
@@ -646,6 +661,24 @@ static bool set_tx_rct_signatures(
   // output range proofs
   if (not reconstruction) {
     make_new_range_proofs(rct_config.bp_version, output_amounts, output_amount_masks, rv.p);
+
+    if (rct_config.bp_version == 5) {
+      if (rv.p.bulletproofs_plus.size() != 1)
+        return false;
+
+      const auto& proof = rv.p.bulletproofs_plus.front();
+
+      if (proof.V.size() != num_destinations)
+        return false;
+
+      for (std::size_t i = 0; i < num_destinations; ++i) {
+        if (!(rct::scalarmult8(proof.V[i]) == rv.outPk[i].mask))
+          return false;
+      }
+
+      if (!rct::bulletproof_plus_VERIFY(proof))
+        return false;
+    }
   }
   else {
     if (not try_reconstruct_range_proofs(rct_config.bp_version,

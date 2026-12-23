@@ -43,6 +43,27 @@
 #include <boost/range/adaptor/transformed.hpp>
 #include <boost/preprocessor/stringize.hpp>
 #include <openssl/evp.h>
+
+#if defined(CRYLO_CUSTODY_PRESIGN_HOLD_EXPERIMENT)
+#include <sys/socket.h>
+#include <openssl/rand.h>
+#include "custody_witness_receipt.h"
+
+#if !defined(CRYLO_CUSTODY_WITNESS_KEY_HEX) || \
+    !defined(CRYLO_CUSTODY_SIGNER_ID)
+#error "Dedicated custody build requires pinned witness and signer identity"
+#endif
+
+#include <sys/un.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <poll.h>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#endif
+
 #include "include_base_utils.h"
 using namespace epee;
 
@@ -98,6 +119,239 @@ extern "C"
 #include "crypto/keccak.h"
 #include "crypto/crypto-ops.h"
 }
+
+#if defined(CRYLO_CUSTODY_PRESIGN_HOLD_EXPERIMENT)
+namespace {
+
+bool custody_authorize_prepared(
+  const std::string& prepared, unsigned stage = 1)
+{
+  const char* configured =
+    std::getenv(stage == 1
+      ? "CRYLO_CUSTODY_AUTH_SOCKET"
+      : "CRYLO_CUSTODY_CONTINUATION_SOCKET");
+
+  if (stage < 1 || stage > 3)
+    return false;
+
+  if (!configured || prepared.empty() ||
+      prepared.size() > 4000000)
+    return false;
+
+  const std::string endpoint(configured);
+
+  sockaddr_un address{};
+
+  if (endpoint.empty() || endpoint[0] != '/' ||
+      endpoint.size() >= sizeof(address.sun_path))
+    return false;
+
+  const std::string directory =
+    endpoint.substr(0, endpoint.find_last_of('/'));
+
+  struct stat directory_info{}, socket_info{};
+
+  if (lstat(directory.c_str(), &directory_info) != 0 ||
+      !S_ISDIR(directory_info.st_mode) ||
+      directory_info.st_uid != geteuid() ||
+      (directory_info.st_mode & 0077) != 0)
+    return false;
+
+  if (lstat(endpoint.c_str(), &socket_info) != 0 ||
+      !S_ISSOCK(socket_info.st_mode) ||
+      socket_info.st_uid != geteuid() ||
+      (socket_info.st_mode & 0077) != 0)
+    return false;
+
+  const int fd = socket(
+    AF_UNIX,
+    SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC,
+    0
+  );
+
+  if (fd < 0)
+    return false;
+
+  struct socket_guard {
+    int fd;
+    ~socket_guard() { close(fd); }
+  } guard{fd};
+
+  const auto deadline =
+    std::chrono::steady_clock::now() +
+    std::chrono::seconds(60);
+
+  const auto ready = [&](short events) {
+    while (true) {
+      const auto remaining =
+        std::chrono::duration_cast<
+          std::chrono::milliseconds
+        >(
+          deadline - std::chrono::steady_clock::now()
+        ).count();
+
+      if (remaining <= 0)
+        return false;
+
+      pollfd descriptor{fd, events, 0};
+
+      const int result = poll(
+        &descriptor, 1, static_cast<int>(remaining)
+      );
+
+      if (result < 0 && errno == EINTR)
+        continue;
+
+      return result > 0 &&
+        !(descriptor.revents & (POLLERR | POLLNVAL)) &&
+        (descriptor.revents & events);
+    }
+  };
+
+  address.sun_family = AF_UNIX;
+
+  std::memcpy(
+    address.sun_path,
+    endpoint.c_str(),
+    endpoint.size() + 1
+  );
+
+  if (connect(
+        fd,
+        reinterpret_cast<sockaddr*>(&address),
+        sizeof(address)
+      ) != 0)
+  {
+    if (errno != EINPROGRESS || !ready(POLLOUT))
+      return false;
+
+    int failure = 0;
+    socklen_t size = sizeof(failure);
+
+    if (getsockopt(
+          fd, SOL_SOCKET, SO_ERROR,
+          &failure, &size
+        ) != 0 || failure != 0)
+      return false;
+  }
+
+  struct ucred peer{};
+  socklen_t peer_size = sizeof(peer);
+
+  if (getsockopt(
+        fd, SOL_SOCKET, SO_PEERCRED,
+        &peer, &peer_size
+      ) != 0 ||
+      peer_size != sizeof(peer) ||
+      peer.uid != geteuid())
+    return false;
+
+  const auto send_all = [&](const char* data, size_t size) {
+    while (size) {
+      if (!ready(POLLOUT))
+        return false;
+
+      const auto n = send(fd, data, size, MSG_NOSIGNAL);
+
+      if (n < 0 &&
+          (errno == EINTR || errno == EAGAIN))
+        continue;
+
+      if (n <= 0)
+        return false;
+
+      data += n;
+      size -= n;
+    }
+
+    return true;
+  };
+
+  unsigned char hash[EVP_MAX_MD_SIZE];
+  unsigned int hash_size = 0;
+
+  if (EVP_Digest(
+        prepared.data(), prepared.size(),
+        hash, &hash_size, EVP_sha256(), nullptr
+      ) != 1 || hash_size != 32)
+    return false;
+
+  const std::string prepared_digest =
+    epee::string_tools::buff_to_hex_nodelimer(
+      std::string(
+        reinterpret_cast<const char*>(hash),
+        hash_size
+      )
+    );
+
+  unsigned char nonce[32];
+
+  if (RAND_bytes(nonce,sizeof(nonce)) != 1)
+    return false;
+
+  const std::string challenge =
+    epee::string_tools::buff_to_hex_nodelimer(
+      std::string(
+        reinterpret_cast<const char*>(nonce),
+        sizeof(nonce)
+      )
+    );
+
+  const uint32_t size =
+    static_cast<uint32_t>(prepared.size());
+
+  const char length[4] = {
+    static_cast<char>(size >> 24),
+    static_cast<char>(size >> 16),
+    static_cast<char>(size >> 8),
+    static_cast<char>(size)
+  };
+
+  if (!send_all(length, sizeof(length)) ||
+      !send_all(prepared.data(), prepared.size()) ||
+      !send_all(challenge.data(), challenge.size()))
+    return false;
+
+  std::string response(129, '\0');
+
+  size_t received = 0;
+
+  while (received < response.size()) {
+    if (!ready(POLLIN))
+      return false;
+
+    const auto n = recv(
+      fd,
+      &response[received],
+      response.size() - received,
+      0
+    );
+
+    if (n < 0 &&
+        (errno == EINTR || errno == EAGAIN))
+      continue;
+
+    if (n <= 0)
+      return false;
+
+    received += n;
+  }
+
+  return std::chrono::steady_clock::now() < deadline &&
+         response.back() == '\n' &&
+         crylo_custody::verify_receipt(
+           CRYLO_CUSTODY_WITNESS_KEY_HEX,
+           CRYLO_CUSTODY_SIGNER_ID,
+           challenge,
+           prepared_digest,
+           response.substr(0,128),
+           stage
+         );
+}
+
+}
+#endif
+
 using namespace std;
 using namespace crypto;
 using namespace cryptonote;
@@ -8383,6 +8637,60 @@ bool wallet2::load_multisig_tx_from_file(const std::string &filename, multisig_t
 //----------------------------------------------------------------------------------------------------
 bool wallet2::sign_multisig_tx(multisig_tx_set &exported_txs, std::vector<crypto::hash> &txids)
 {
+#if defined(CRYLO_CUSTODY_PRESIGN_HOLD_EXPERIMENT)
+  THROW_WALLET_EXCEPTION_IF(
+    true,
+    error::wallet_internal_error,
+    "CUSTODY_CONTINUATION: authenticated native bytes required"
+  );
+#endif
+  return sign_multisig_tx_impl(exported_txs,txids);
+}
+
+bool wallet2::sign_multisig_tx(
+  const cryptonote::blobdata &blob,
+  multisig_tx_set &exported_txs,
+  std::vector<crypto::hash> &txids)
+{
+#if defined(CRYLO_CUSTODY_PRESIGN_HOLD_EXPERIMENT)
+  multisig_tx_set exact;
+
+  if (!parse_multisig_tx_from_str(blob,exact))
+    return false;
+
+  const auto stage = exact.m_signers.size()+1;
+
+  if (!m_multisig ||
+      m_multisig_threshold != 3 ||
+      stage < 2 || stage > 3 ||
+      exact.m_ptx.size() != 1 ||
+      exact.m_signers.count(get_multisig_signer_public_key()) ||
+      frozen(exact))
+    return false;
+
+  if (exact.m_ptx.front().tx.rct_signatures.type !=
+      rct::RCTTypeBulletproofPlus_FullCommit)
+    return false;
+
+  THROW_WALLET_EXCEPTION_IF(
+    !custody_authorize_prepared(blob,stage),
+    error::wallet_internal_error,
+    "CUSTODY_CONTINUATION: authenticated authorization required"
+  );
+
+  exported_txs = std::move(exact);
+
+  return sign_multisig_tx_impl(exported_txs,txids);
+#else
+  static_cast<void>(blob);
+  return sign_multisig_tx(exported_txs,txids);
+#endif
+}
+
+bool wallet2::sign_multisig_tx_impl(
+  multisig_tx_set &exported_txs,
+  std::vector<crypto::hash> &txids)
+{
   THROW_WALLET_EXCEPTION_IF(exported_txs.m_ptx.empty(), error::wallet_internal_error, "No tx found");
 
   const crypto::public_key local_signer = get_multisig_signer_public_key();
@@ -10345,8 +10653,282 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
   }
   THROW_WALLET_EXCEPTION_IF(ins_order.size() != sources.size(), error::wallet_internal_error, "Failed to work out sources permutation");
 
+  // Isolated custody preparation experiment.
+  // Disabled in normal production builds.
+  bool custody_preparation_only = false;
+
+#if defined(CRYLO_CUSTODY_PRESIGN_HOLD_EXPERIMENT)
+  if (m_multisig)
+  {
+    THROW_WALLET_EXCEPTION_IF(
+      m_multisig_threshold < 2,
+      error::wallet_internal_error,
+      "CUSTODY_PRESIGN_HOLD: invalid threshold"
+    );
+
+    const auto custody_device_mode =
+      m_account.get_device().get_mode();
+
+    if (custody_device_mode !=
+          hw::device::TRANSACTION_CREATE_FAKE)
+    {
+      THROW_WALLET_EXCEPTION_IF(
+        custody_device_mode !=
+          hw::device::TRANSACTION_CREATE_REAL,
+        error::wallet_internal_error,
+        "CUSTODY_PRESIGN_HOLD: invalid construction mode"
+      );
+
+      THROW_WALLET_EXCEPTION_IF(
+        tx.rct_signatures.type !=
+          rct::RCTTypeBulletproofPlus_FullCommit ||
+        tx.unlock_time != 0 ||
+        tx.rct_signatures.txnFee != fee ||
+        sources.empty(),
+        error::wallet_internal_error,
+        "CUSTODY_PRESIGN_HOLD: invalid native construction"
+      );
+
+      // Disposable test candidate only.
+      // Bind the actual prepared native transaction before
+      // collecting signing nonces or producing partial signatures.
+      rapidjson::StringBuffer prepared;
+      rapidjson::Writer<rapidjson::StringBuffer> writer(prepared);
+
+      const auto write_string =
+        [&](const std::string& value)
+        {
+          writer.String(value.c_str());
+        };
+
+      const auto write_amount =
+        [&](uint64_t value)
+        {
+          write_string(std::to_string(value));
+        };
+
+      const auto write_destination =
+        [&](const cryptonote::tx_destination_entry& destination)
+        {
+          writer.StartObject();
+
+          writer.Key("address");
+          write_string(
+            cryptonote::get_account_address_as_str(
+              m_nettype,
+              destination.is_subaddress,
+              destination.addr
+            )
+          );
+
+          writer.Key("amountAtomic");
+          write_amount(destination.amount);
+
+          writer.EndObject();
+        };
+
+      writer.StartObject();
+
+      writer.Key("walletAddress");
+      write_string(
+        cryptonote::get_account_address_as_str(
+          m_nettype,
+          false,
+          m_account.get_keys().m_account_address
+        )
+      );
+
+      writer.Key("feeAtomic");
+      write_amount(fee);
+
+      writer.Key("ringCTType");
+      writer.Uint(tx.rct_signatures.type);
+
+      writer.Key("unlockTime");
+      writer.Uint64(tx.unlock_time);
+
+      writer.Key("transactionPrefixDigest");
+      write_string(
+        epee::string_tools::pod_to_hex(
+          cryptonote::get_transaction_prefix_hash(tx)
+        )
+      );
+
+      writer.Key("nativeSigningDigest");
+      write_string(
+        epee::string_tools::pod_to_hex(
+          rct::get_pre_mlsag_hash(
+            tx.rct_signatures,
+            hw::get_device("default")
+          )
+        )
+      );
+
+      writer.Key("destinations");
+      writer.StartArray();
+
+      for (const auto& destination : dsts)
+        write_destination(destination);
+
+      writer.EndArray();
+
+      writer.Key("change");
+      write_destination(change_dts);
+
+      writer.Key("preparedOutputs");
+      writer.StartArray();
+
+      for (const auto& destination : splitted_dsts)
+        write_destination(destination);
+
+      writer.EndArray();
+
+      writer.Key("sources");
+      writer.StartArray();
+
+      for (const auto& source : sources)
+      {
+        THROW_WALLET_EXCEPTION_IF(
+          source.outputs.size() != 22 ||
+          source.real_output >= source.outputs.size(),
+          error::wallet_internal_error,
+          "CUSTODY_PRESIGN_HOLD: invalid source ring"
+        );
+
+        writer.StartObject();
+
+        writer.Key("amountAtomic");
+        write_amount(source.amount);
+
+        writer.Key("denominationAtomic");
+        write_amount(source.rct ? 0 : source.amount);
+
+        writer.Key("keyImage");
+        write_string(
+          epee::string_tools::pod_to_hex(
+            source.multisig_kLRki.ki
+          )
+        );
+
+        writer.Key("realOutput");
+        writer.Uint64(source.real_output);
+
+        writer.Key("ring");
+        writer.StartArray();
+
+        for (const auto& output : source.outputs)
+        {
+          writer.StartArray();
+
+          write_amount(output.first);
+
+          write_string(
+            epee::string_tools::pod_to_hex(
+              output.second.dest
+            )
+          );
+
+          write_string(
+            epee::string_tools::pod_to_hex(
+              output.second.mask
+            )
+          );
+
+          writer.EndArray();
+        }
+
+        writer.EndArray();
+        writer.EndObject();
+      }
+
+      writer.EndArray();
+
+
+      // Private, signer-local prepared transaction evidence.
+      // Reuse the existing native transaction-proof primitive.
+      THROW_WALLET_EXCEPTION_IF(
+        dsts.size() != 1 || dsts.front().amount == 0,
+        error::wallet_internal_error,
+        "CUSTODY_PRESIGN_HOLD: invalid recipient"
+      );
+
+      const std::string proof_message =
+        "crylo-custody-prepared-v1";
+
+      writer.Key("recipientProof");
+
+      write_string(
+        get_tx_proof(
+          tx, tx_key, additional_tx_keys,
+          dsts.front().addr,
+          dsts.front().is_subaddress,
+          proof_message
+        )
+      );
+
+      writer.Key("changeProof");
+
+      if (change_dts.amount > 0)
+        write_string(
+          get_tx_proof(
+            tx, tx_key, additional_tx_keys,
+            change_dts.addr,
+            change_dts.is_subaddress,
+            proof_message
+          )
+        );
+      else
+        write_string("");
+
+      writer.Key("unsignedNativeTransaction");
+      write_string(
+        epee::string_tools::buff_to_hex_nodelimer(
+          t_serializable_object_to_blob(tx)
+        )
+      );
+
+      writer.EndObject();
+
+      THROW_WALLET_EXCEPTION_IF(
+        !writer.IsComplete(),
+        error::wallet_internal_error,
+        "CUSTODY_PRESIGN_HOLD: evidence incomplete"
+      );
+
+
+      THROW_WALLET_EXCEPTION_IF(
+        !custody_authorize_prepared(
+          std::string(
+            prepared.GetString(),
+            prepared.GetSize()
+          )
+        ),
+        error::wallet_internal_error,
+        "CUSTODY_PRESIGN_HOLD: exact authorization required"
+      );
+
+      LOG_PRINT_L0(
+        "CUSTODY_PREPARATION: LOCAL AUTHORIZATION MATCHED"
+      );
+
+    }
+
+    // Preliminary construction can calculate transaction
+    // size and fees, but cannot enter the initial signing
+    // loop or collect composite signing nonces.
+    custody_preparation_only =
+      custody_device_mode ==
+        hw::device::TRANSACTION_CREATE_FAKE;
+
+    if (custody_preparation_only)
+      LOG_PRINT_L0(
+        "CUSTODY_PREPARATION: INITIAL SIGNING SKIPPED"
+      );
+  }
+#endif
+
   std::vector<tools::wallet2::multisig_sig> multisig_sigs;
-  if (m_multisig) {
+  if (m_multisig && !custody_preparation_only) {
     if (ignore_sets.empty())
       ignore_sets.emplace_back();
     const std::size_t num_multisig_attempts = ignore_sets.size();
