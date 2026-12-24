@@ -84,3 +84,32 @@ consensus rule is introduced. Do not infer complete multisig input
 ownership from the presence of a hex key image alone. Native compilation
 and verification against an actual synchronized 3-of-4 testnet wallet
 are still required.
+
+## Common Linux private signer binary (development only)
+
+The dedicated experimental gate can now use a root-pinned signer identity
+at the fixed path /etc/crylo-native-signer/signer-id. The ID is read from
+a regular single-link root-owned file, via root-owned non-writable
+directories opened without following symlinks; an unsafe or missing
+identity holds signing. The ID is fixed in the process after the first
+gate call. The receipt witness's Ed25519 public key remains compiled in
+and the receipt challenge, stage, digest and signer-specific binding
+remain mandatory. No socket request or environment variable selects
+the signer identity. The old per-binary compile-time ID path remains
+available for the historical isolated custody tests.
+
+The opt-in CMake flag CRYLO_BUILD_PROTECTED_CUSTODY_SIGNER requires a
+64-lowercase-hex raw witness public key via
+CRYLO_CUSTODY_WITNESS_PUBLIC_KEY_HEX. It defines the guard only in
+wallet2.cpp; the default remains OFF. This is for a separate private
+infrastructure build, never for the ordinary user wallet release.
+The witness private key must not be on the public relay.
+
+Pi1, Pi2 and Pi3 have independently prepared Ed25519 approval and
+checkpoint authentication keys; those are not native multisig shares.
+Windows is not yet supported by this Linux guard. A fourth independent
+native multisig participant is required for enrollment before a
+3-of-4 transaction can be tested. No live vault or protected signing
+runtime is deployed. Only the standalone C++ identity parser and
+metadata policy test has been compiled locally; a full protected
+ARM64 build and real root-config/receipt integration remain mandatory.

@@ -49,9 +49,16 @@
 #include <openssl/rand.h>
 #include "custody_witness_receipt.h"
 
-#if !defined(CRYLO_CUSTODY_WITNESS_KEY_HEX) || \
-    !defined(CRYLO_CUSTODY_SIGNER_ID)
-#error "Dedicated custody build requires pinned witness and signer identity"
+#if !defined(CRYLO_CUSTODY_WITNESS_KEY_HEX)
+#error "Dedicated custody build requires pinned witness"
+#endif
+#if defined(CRYLO_CUSTODY_ROOT_SIGNER_ID)
+#if defined(CRYLO_CUSTODY_SIGNER_ID)
+#error "Choose exactly one custody signer identity source"
+#endif
+#include "custody_root_signer_identity.h"
+#elif !defined(CRYLO_CUSTODY_SIGNER_ID)
+#error "Dedicated custody build requires pinned signer identity"
 #endif
 
 #include <sys/un.h>
@@ -126,6 +133,16 @@ namespace {
 bool custody_authorize_prepared(
   const std::string& prepared, unsigned stage = 1)
 {
+  // The root-pinned identity is fixed for the life of this process. A
+  // missing or unsafe identity cannot be replaced by any socket request.
+#if defined(CRYLO_CUSTODY_ROOT_SIGNER_ID)
+  static const std::string signer_id = crylo_custody::read_root_signer_identity();
+#else
+  static const std::string signer_id = CRYLO_CUSTODY_SIGNER_ID;
+#endif
+  if (signer_id.empty())
+    return false;
+
   const char* configured =
     std::getenv(stage == 1
       ? "CRYLO_CUSTODY_AUTH_SOCKET"
@@ -341,7 +358,7 @@ bool custody_authorize_prepared(
          response.back() == '\n' &&
          crylo_custody::verify_receipt(
            CRYLO_CUSTODY_WITNESS_KEY_HEX,
-           CRYLO_CUSTODY_SIGNER_ID,
+           signer_id,
            challenge,
            prepared_digest,
            response.substr(0,128),

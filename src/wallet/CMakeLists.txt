@@ -123,3 +123,23 @@ if(CRYLO_BUILD_CUSTODY_PROOF)
   set_target_properties(native_custody_proof PROPERTIES
     OUTPUT_NAME "CryLo-custody-proof" EXCLUDE_FROM_ALL TRUE)
 endif()
+
+# Dedicated private infrastructure build, not a public release option.
+# The witness remains compiled in; only root selects the local signer ID.
+option(CRYLO_BUILD_PROTECTED_CUSTODY_SIGNER "Build the protected Linux testnet custody wallet" OFF)
+set(CRYLO_CUSTODY_WITNESS_PUBLIC_KEY_HEX "" CACHE STRING "Dedicated custody witness raw Ed25519 public key")
+if(CRYLO_BUILD_PROTECTED_CUSTODY_SIGNER)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "Protected custody signer requires Linux")
+  endif()
+  string(LENGTH "${CRYLO_CUSTODY_WITNESS_PUBLIC_KEY_HEX}" custody_witness_length)
+  if(NOT custody_witness_length EQUAL 64 OR
+      NOT CRYLO_CUSTODY_WITNESS_PUBLIC_KEY_HEX MATCHES "^[0-9a-f]+$" OR
+      CRYLO_CUSTODY_WITNESS_PUBLIC_KEY_HEX MATCHES "^0+$")
+    message(FATAL_ERROR "Protected custody signer requires one pinned raw Ed25519 witness public key")
+  endif()
+  set_property(SOURCE wallet2.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    CRYLO_CUSTODY_PRESIGN_HOLD_EXPERIMENT
+    CRYLO_CUSTODY_ROOT_SIGNER_ID
+    "CRYLO_CUSTODY_WITNESS_KEY_HEX=\"${CRYLO_CUSTODY_WITNESS_PUBLIC_KEY_HEX}\"")
+endif()
