@@ -1,0 +1,627 @@
+name: CryLo Testnet.41 Apple Silicon runner recovery
+
+# Runner-only recovery. All four other artifacts come from run 51731108627.
+# The release source remains 598e6d4171a116aa4c27aab8ffc63fb281eb063a; never use the workflow commit as a release tag.
+on:
+  push:
+    branches:
+      - release/testnet37-unified
+    paths:
+      - .github/workflows/testnet41-mac-arm64-runner-recovery.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crylo-testnet41-mac-arm64-runner-recovery
+  cancel-in-progress: false
+
+jobs:
+  mac-arm64:
+    name: "CryLo Testnet.41 exact source \u2014 mac-arm64"
+    runs-on: macos-26
+    env:
+      CRYLO_RELEASE_SOURCE: '598e6d4171a116aa4c27aab8ffc63fb281eb063a'
+    timeout-minutes: 240
+    steps:
+    - name: Checkout exact CryLo Testnet.41 source
+      uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      with:
+        persist-credentials: false
+        set-safe-directory: false
+        submodules: recursive
+        ref: 598e6d4171a116aa4c27aab8ffc63fb281eb063a
+    - name: Pinned packaging Node
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: 24.21.0
+    - name: Verify all tracked source, shared address contracts and package lock
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = '598e6d4171a116aa4c27aab8ffc63fb281eb063a'
+        test "$(uname -m)" = 'arm64'
+        test -z "$(git status --porcelain --untracked-files=all)"
+        test "$(node --version)" = v24.21.0
+        npm install --global --no-audit --no-fund --ignore-scripts npm@12.1.0
+        test "$(npm --version)" = 12.1.0
+        out="$RUNNER_TEMP/crylo-final-parity"
+        mkdir -p "$out"
+        git rev-parse HEAD > "$out/SOURCE-COMMIT.txt"
+        printf '%s\n' "${{ github.sha }}" > "$out/CI-WORKFLOW-COMMIT.txt"
+        printf '%s\n' "${{ github.run_id }}" > "$out/CI-WORKFLOW-RUN.txt"
+        git ls-tree -r HEAD > "$out/ALL-TRACKED-FILES.txt"
+        git submodule status --recursive > "$out/SUBMODULES.txt"
+        shasum -a 256 electron/package.json electron/package-lock.json node-operator/runtime/package-lock.json > "$out/SHARED-PACKAGE-HASHES.txt"
+        node scripts/tests/install-win-linux-pi-static.js
+        node --test scripts/tests/signed-update-contract.test.js electron/test/release-packaging-security.test.js
+        python3 scripts/tests/crylo-functional-address-audit.py > "$out/ADDRESS-AUDIT.json"
+        printf '%s\n' 'Unsigned CI candidate only. No official signing or publication.' > "$out/UNSIGNED.txt"
+    - name: Install locked wallet and node test dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(node --version)" = v24.21.0
+        npm install --global --no-audit --no-fund --ignore-scripts npm@12.1.0
+        test "$(npm --version)" = 12.1.0
+        npm ci --prefix electron --ignore-scripts --no-audit --no-fund
+        npm ci --prefix node-operator/runtime --ignore-scripts --no-audit --no-fund
+    - name: Verify latest wallet fixes and existing custody and node gates
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$CRYLO_RELEASE_SOURCE"
+        if [ "$RUNNER_OS" = macOS ]; then
+          export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+        elif [ "$RUNNER_OS" = Windows ]; then
+          export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
+          export TMP="$TEMP"
+        fi
+        node --check electron/main.js
+        node --check electron/src/app.js
+        node --check node-operator/runtime/src/main.js
+        (cd electron && node --test test/inbound-full-amount.test.js test/nexus-history-refresh.test.js test/private-bridge-protocol.test.js test/private-v3-protocol-compatibility.test.js test/renderer-security.test.js test/node-activation.test.js test/activate-and-stage-node-renewal.test.js test/confirmed-node-renewal.test.js test/node-renewal-staging.test.js test/validator-renewal-staging.test.js test/node-activation-checkpoint.test.js test/validator-reward-authorization.test.js test/node-center-*.test.js)
+        if [ "$RUNNER_OS" = macOS ]; then
+          (cd electron && node --test test/macos-installed-updater.test.js)
+        fi
+        (cd electron && node --test security/bounded-payment-plan.test.js security/bounded-wallet-operation.test.js security/bridge-bounded-transfer.test.js security/consolidation-tracker.test.js security/sponsored-bridge-plan.test.js security/nexus-onboarding-loop.test.js)
+        npm --prefix electron audit --omit=dev --audit-level=low
+        npm --prefix node-operator/runtime audit --omit=dev --audit-level=low
+        node --test scripts/tests/signed-update-contract.test.js electron/test/release-packaging-security.test.js
+        npm test --prefix node-operator/runtime
+        echo 'PASS: wallet, confirmed authorization, request coalescing, bridge custody, node service and updater gates'
+    - name: Prefetch unchanged hash-pinned ncurses source
+      shell: bash
+      run: |
+        set -euo pipefail
+        source_name='ncurses-6.6-20261010.tgz'
+        source_hash='00a1d10c51c3aa1b4dae9ea4421aec2dd227fa4724e645850ed43fd6fc0a56ec'
+        grep -Fx '$(package)_version=6.6-20261010' contrib/depends/packages/ncurses.mk
+        grep -Fx "\$(package)_sha256_hash=$source_hash" contrib/depends/packages/ncurses.mk
+        temporary="$(mktemp "$RUNNER_TEMP/ncurses-source-XXXXXX")"
+        trap 'rm -f "$temporary"' EXIT
+        fetched=0
+        for origin in https://invisible-mirror.net/archives/ncurses/current https://www.invisible-island.net/archives/ncurses/current; do
+          if curl --fail --location --silent --show-error --retry 2 --connect-timeout 20 --max-time 180 "$origin/$source_name" --output "$temporary"; then
+            printf '%s  %s\n' "$source_hash" "$temporary" | shasum -a 256 -c -
+            fetched=1
+            break
+          fi
+        done
+        test "$fetched" -eq 1
+        mkdir -p contrib/depends/sources
+        install -m 0644 "$temporary" "contrib/depends/sources/$source_name"
+    - name: Read-only macOS toolchain and source audit
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "===== EXACT SOURCE ====="
+        git rev-parse HEAD
+        git status --short
+        echo "===== HOST ====="
+        sw_vers
+        uname -m
+        test "$(uname -m)" = arm64
+        sysctl -n hw.ncpu
+        df -h .
+        xcode-select -p
+        xcrun --find clang
+        clang --version
+        echo "===== TOOLS ====="
+        for tool in git cmake make python3 perl pkg-config autoconf automake glibtoolize brew; do
+          if command -v "$tool" >/dev/null 2>&1; then
+            echo "$tool: $(command -v "$tool")"
+          else
+            echo "MISSING: $tool"
+          fi
+        done
+        echo "===== PINNED DEPENDENCY RECIPES ====="
+        grep -E '^\$\(package\)_version=' contrib/depends/packages/{boost,openssl,zeromq,unbound,libusb,hidapi,protobuf,abseil,sodium}.mk
+    - name: Provision host-only dependency build tools on disposable runner
+      shell: bash
+      run: |
+        set -euo pipefail
+        export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+        packages=()
+        command -v cmake >/dev/null 2>&1 || packages+=(cmake)
+        command -v pkg-config >/dev/null 2>&1 || packages+=(pkgconf)
+        command -v autoconf >/dev/null 2>&1 || packages+=(autoconf)
+        command -v automake >/dev/null 2>&1 || packages+=(automake)
+        command -v glibtoolize >/dev/null 2>&1 || packages+=(libtool)
+        if [ "${#packages[@]}" -gt 0 ]; then
+          brew install "${packages[@]}"
+        fi
+        cmake --version
+        make --version | head -2
+    - name: Probe Apple Silicon macOS 11 deployment target
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(uname -m)" = arm64
+        export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        printf 'int main(void) { return 0; }\n' > "$tmp/probe.c"
+        xcrun clang -arch arm64 -mmacosx-version-min=11.0 -isysroot "$SDKROOT" \
+          -Wall -Wextra -Werror "$tmp/probe.c" -o "$tmp/probe"
+        file "$tmp/probe"
+        test "$(lipo -archs "$tmp/probe")" = arm64
+        xcrun vtool -show-build "$tmp/probe"
+        "$tmp/probe"
+        echo "PASS: macOS 11 ARM64 deployment target"
+    - name: Preflight exact libiconv compiler flags with explicit SDK
+      shell: bash
+      run: |
+        set -euo pipefail
+        export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+        test -d "$SDKROOT"
+        echo "SDKROOT=$SDKROOT"
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        printf 'int main(void) { return 0; }\n' > "$tmp/conftest.c"
+        prefix="$GITHUB_WORKSPACE/contrib/depends/aarch64-apple-darwin11"
+        mkdir -p "$prefix/include" "$prefix/lib"
+        xcrun clang -arch arm64 -mmacosx-version-min=11.0 -pipe -O1 \
+          -I"$prefix/include" -L"$prefix/lib" \
+          "$tmp/conftest.c" -o "$tmp/conftest"
+        file "$tmp/conftest"
+        test "$(lipo -archs "$tmp/conftest")" = arm64
+        "$tmp/conftest"
+        echo "===== EXACT LIBICONV COMPILER PREFLIGHT PASSED ====="
+    - name: Build hash-pinned native CryLo dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "===== COMPILER ENVIRONMENT ====="
+        xcrun --show-sdk-path
+        xcrun --show-sdk-version
+        xcrun --find clang
+        export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+        echo "SDKROOT=$SDKROOT"
+        echo "===== DEPENDENCIES ====="
+        set +e
+        make -C contrib/depends HOST=aarch64-apple-darwin11 -j2
+        rc=$?
+        set -e
+        if [ "$rc" -ne 0 ]; then
+          echo "===== DEPENDS FAILED (EXIT $rc) ====="
+          echo "===== LIBICONV CONFIGURATION LOGS ====="
+          find contrib/depends/work/build -path '*/libiconv/*/config.log' -type f -print | while IFS= read -r log; do
+            echo "===== $log ====="
+            sed -n '1,170p' "$log"
+          done
+          exit "$rc"
+        fi
+        test -f contrib/depends/aarch64-apple-darwin11/share/toolchain.cmake
+        echo "===== DEPENDS TOOLCHAIN READY ====="
+        ls -l contrib/depends/aarch64-apple-darwin11/share/toolchain.cmake
+        df -h .
+    - name: Audit required pinned Boost static libraries
+      shell: bash
+      run: |
+        set -euo pipefail
+        libdir="contrib/depends/aarch64-apple-darwin11/lib"
+        echo "===== BOOST 1.92 STATIC ARCHIVE AUDIT ====="
+        for component in chrono filesystem program_options thread date_time regex serialization locale; do
+          archive="$libdir/libboost_$component.a"
+          if [ ! -s "$archive" ]; then
+            echo "ERROR: missing or empty required Boost archive: $archive"
+            exit 1
+          fi
+          if ! /usr/bin/ar -t "$archive" | grep -q .; then
+            echo "ERROR: Boost archive has no members: $archive"
+            exit 1
+          fi
+          echo "PASS: $archive"
+        done
+        echo "===== REQUIRED BOOST ARCHIVES VERIFIED ====="
+    - name: Configure native CryLo with full Trezor support
+      shell: bash
+      run: |
+        set -euo pipefail
+        cmake -S . -B build/mac-arm64 \
+          -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/contrib/depends/aarch64-apple-darwin11/share/toolchain.cmake" \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DBUILD_TAG=mac-arm64 \
+          -DBUILD_TESTS=OFF \
+          -DBUILD_DOCUMENTATION=OFF \
+          -DBUILD_DEBUG_UTILITIES=OFF \
+          -DBUILD_GUI_DEPS=OFF \
+          -DSTATIC=ON \
+          -DUSE_DEVICE_TREZOR=ON \
+          -DUSE_DEVICE_TREZOR_LIBUSB=ON \
+          -DTREZOR_DEBUG=OFF \
+          -DBUILD_64=ON \
+          -DARCH=armv8-a
+        git status --short
+    - name: Compile daemon wallet and wallet-RPC
+      shell: bash
+      run: |
+        set -euo pipefail
+        cmake --build build/mac-arm64 --parallel 2 --target daemon simplewallet wallet_rpc_server
+        grep -Fxq 'CRYLO_BUILD_PROTECTED_CUSTODY_SIGNER:BOOL=OFF' "build/mac-arm64/CMakeCache.txt"
+        grep -Fxq 'CRYLO_BUILD_CUSTODY_PROOF:BOOL=OFF' "build/mac-arm64/CMakeCache.txt"
+        grep -Fxq 'CRYLO_CUSTODY_WITNESS_PUBLIC_KEY_HEX:STRING=' "build/mac-arm64/CMakeCache.txt"
+        test -z "$(find "build/mac-arm64/bin" -maxdepth 1 -name 'CryLo-custody-proof*' -print -quit)"
+        echo 'PASS: public build excludes protected signer and custody witness key'
+    - name: Report exact generated CMake linker archive duplicates
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import collections
+        import pathlib
+        import shlex
+        paths = {
+          "daemon": "build/mac-arm64/src/daemon/CMakeFiles/daemon.dir/link.txt",
+          "wallet": "build/mac-arm64/src/simplewallet/CMakeFiles/simplewallet.dir/link.txt",
+          "wallet-rpc": "build/mac-arm64/src/wallet/CMakeFiles/wallet_rpc_server.dir/link.txt",
+        }
+        for name, filename in paths.items():
+            path = pathlib.Path(filename)
+            if not path.is_file():
+                raise SystemExit(f"Missing generated linker command: {path}")
+            command = shlex.split(path.read_text())
+            archives = [word for word in command if word.endswith(".a")]
+            counts = collections.Counter(archives)
+            duplicates = sorted((value, count) for value, count in counts.items() if count > 1)
+            print(f"===== {name}: {len(archives)} archive inputs, {len(duplicates)} duplicated paths =====")
+            for value, count in duplicates:
+                print(f"  {count}x {value}")
+        print("READ ONLY: no link arguments or CMake sources were modified")
+        PY
+    - name: Verify native macOS runtime binaries
+      shell: bash
+      run: |
+        set -euo pipefail
+        for name in CryLo-daemon CryLo-wallet CryLo-wallet-rpc; do
+          test "$(lipo -archs "build/mac-arm64/bin/$name")" = arm64
+          file "build/mac-arm64/bin/$name"
+          otool -L "build/mac-arm64/bin/$name"
+          "build/mac-arm64/bin/$name" --version
+        done
+        test -z "$(git status --porcelain --untracked-files=all -- . ':!build' ':!contrib/depends')"
+        echo "===== NATIVE MAC ARM64 COMPILE GATE COMPLETE ====="
+    - name: Gate Apple Silicon native dynamic library dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "===== ARM64 EXTERNAL DYLIB VALIDATION ====="
+        for name in CryLo-daemon CryLo-wallet CryLo-wallet-rpc; do
+          binary="build/mac-arm64/bin/$name"
+          dylibs="$(otool -L "$binary" | tail -n +2 | awk '{print $1}')"
+          while IFS= read -r dylib; do
+            test -n "$dylib" || continue
+            case "$dylib" in
+              /usr/lib/*|/System/Library/Frameworks/*) ;;
+              *) echo "ERROR: unexpected dynamic dependency in $name: $dylib"; exit 1 ;;
+            esac
+          done <<< "$dylibs"
+        done
+        echo "PASS: only system macOS dynamic libraries were referenced"
+    - name: Audit native Mach-O load commands and unwind sections
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "===== READ-ONLY ARM64 MACH-O DIAGNOSTICS ====="
+        for name in CryLo-daemon CryLo-wallet CryLo-wallet-rpc; do
+          binary="build/mac-arm64/bin/$name"
+          test -s "$binary"
+          echo "===== $name: ARCHITECTURE AND HEADER ====="
+          file "$binary"
+          lipo -archs "$binary"
+          otool -hv "$binary"
+          echo "===== $name: DYNAMIC LIBRARY REFERENCES ====="
+          otool -L "$binary"
+          echo "===== $name: BUILD VERSION ====="
+          xcrun vtool -show-build "$binary" || true
+          echo "===== $name: UNWIND / ENVIRONMENT SECTIONS ====="
+          loadcmds="$(mktemp)"
+          otool -l "$binary" > "$loadcmds"
+          grep -n -B 10 -A 16 -E 'sectname (__unwind_info|__eh_frame|text_env)|segname __TEXT|cmd LC_CODE_SIGNATURE' "$loadcmds" || true
+          rm -f "$loadcmds"
+          echo "===== $name: SIGNATURE DETAILS (UNSIGNED VALIDATION EXPECTED) ====="
+          if codesign -dv --verbose=4 "$binary" 2>&1; then
+            echo "Signature metadata present"
+          else
+            echo "No valid signature metadata reported (may be expected for unsigned build)"
+          fi
+          if codesign --verify --verbose=2 "$binary" 2>&1; then
+            echo "Code signature verification succeeded"
+          else
+            echo "Code signature verification unavailable or failed (not a release signing gate)"
+          fi
+        done
+        echo "===== MACH-O DIAGNOSTICS COMPLETE; NO FILES OR LINK FLAGS MODIFIED ====="
+    - name: Gate native LMDB Mach-O executable sections
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "===== MACOS LMDB SECTION REGRESSION GATE ====="
+        archive="build/mac-arm64/external/db_drivers/liblmdb/liblmdb.a"
+        test -s "$archive"
+        if otool -l "$archive" | grep -Eq 'sectname[[:space:]]+text_env([[:space:]]|$)'; then
+          echo "ERROR: LMDB still emits legacy text_env section"
+          exit 1
+        fi
+        for name in CryLo-daemon CryLo-wallet CryLo-wallet-rpc; do
+          binary="build/mac-arm64/bin/$name"
+          test -x "$binary"
+          sections="$(mktemp)"
+          otool -l "$binary" > "$sections"
+          if grep -Eq 'sectname[[:space:]]+text_env([[:space:]]|$)' "$sections"; then
+            echo "ERROR: unexpected text_env section in $name"
+            rm -f "$sections"
+            exit 1
+          fi
+          if ! grep -Eq 'sectname[[:space:]]+__unwind_info([[:space:]]|$)' "$sections"; then
+            echo "ERROR: missing unwind information in $name"
+            rm -f "$sections"
+            exit 1
+          fi
+          rm -f "$sections"
+          echo "PASS: $name has no legacy section and retains unwind metadata"
+        done
+        echo "===== MACOS LMDB SECTION REGRESSION GATE PASSED ====="
+    - name: Trace Mach-O text_env sections in static archives
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "===== READ-ONLY STATIC ARCHIVE SECTION ORIGIN AUDIT ====="
+        archive_list="$(mktemp)"
+        section_log="$(mktemp)"
+        trap 'rm -f "$archive_list" "$section_log"' EXIT
+        find build/mac-arm64 contrib/depends/aarch64-apple-darwin11/lib \
+          -type f -name '*.a' -print > "$archive_list"
+        echo "Archive count: $(wc -l < "$archive_list")"
+        matches=0
+        inspected=0
+        failed=0
+        while IFS= read -r archive; do
+          inspected=$((inspected + 1))
+          if ! otool -l "$archive" > "$section_log" 2>/dev/null; then
+            failed=$((failed + 1))
+            echo "UNREADABLE ARCHIVE: $archive"
+            continue
+          fi
+          if grep -Eq 'sectname[[:space:]]+text_env([[:space:]]|$)' "$section_log"; then
+            matches=$((matches + 1))
+            echo "===== MATCHING ARCHIVE: $archive ====="
+            awk '
+              /\\.o\\):$/ || /\\.o:$/ || /\\.obj\\):$/ { member=$0 }
+              /sectname[[:space:]]+text_env([[:space:]]|$)/ {
+                print "MEMBER: " member
+                print "SECTION: " $0
+              }
+            ' "$section_log"
+          fi
+        done < "$archive_list"
+        echo "Archives inspected: $inspected"
+        echo "Archives with text_env: $matches"
+        echo "Archives unreadable by otool: $failed"
+        echo "===== ARCHIVE SECTION AUDIT COMPLETE (DIAGNOSTIC ONLY) ====="
+    - name: Package unsigned CryLo macOS arm64 application and PKG
+      shell: bash
+      env:
+        CRYLO_RELEASE_BIN: ${{ github.workspace }}/build/mac-arm64/bin
+        CRYLO_NETWORK: testnet
+        CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      run: |
+        set -euo pipefail
+        node --version
+        npm --version
+        npm run --prefix electron build-mac-arm64
+    - name: Verify unsigned Mac installer package only
+      shell: bash
+      run: |
+        set -euo pipefail
+        app="electron/dist/mac-arm64/CryLo Wallet.app"
+        pkg="electron/dist/CryLo-1.1.1-mac-arm64-unsigned.pkg"
+        test -d "$app/Contents/Resources/bin/mac"
+        for name in CryLo-daemon CryLo-wallet-rpc; do
+          bundled="$app/Contents/Resources/bin/mac/$name"
+          original="build/mac-arm64/bin/$name"
+          test -x "$bundled"
+          test "$(lipo -archs "$bundled")" = arm64
+          cmp "$original" "$bundled"
+          file "$bundled"
+          otool -L "$bundled"
+        done
+        test -f "$app/Contents/Resources/bin/mac/BINARY-MANIFEST.txt"
+        test -f "$pkg"
+        test -x "$app/Contents/MacOS/CryLo Wallet"
+        test "$(lipo -archs "$app/Contents/MacOS/CryLo Wallet")" = arm64
+        electron_framework="$app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework"
+        test -s "$electron_framework"
+        test "$(lipo -archs "$electron_framework")" = arm64
+        echo "===== PACKAGED OPERATOR PRODUCTION DEPENDENCIES ====="
+        operator_modules="$app/Contents/Resources/operator-runtime/node_modules"
+        test -d "$operator_modules"
+        for disallowed in glob rimraf inflight boolean; do
+          if find "$operator_modules" -type d -name "$disallowed" -print -quit | grep -q .; then
+            echo "ERROR: deprecated production module in installer: $disallowed"
+            exit 1
+          fi
+        done
+        echo "===== PACKAGE SIGNATURE INSPECTION (UNSIGNED EXPECTED) ====="
+        signature="$(pkgutil --check-signature "$pkg" 2>&1 || true)"
+        echo "$signature"
+        if printf '%s\n' "$signature" | grep -Eqi 'Status: signed|Developer ID Installer'; then
+          echo "ERROR: CI artifact was unexpectedly signed"
+          exit 1
+        fi
+        if find electron/dist -maxdepth 1 -type f -name '*.dmg' -print -quit | grep -q .; then
+          echo "ERROR: DMG is forbidden for macOS releases"
+          exit 1
+        fi
+        shasum -a 256 "$pkg"
+        pkgutil --payload-files "$pkg" | grep -F 'CryLo Wallet.app'
+        pkgutil --payload-files "$pkg" | grep -F 'CryLo Daemon.app'
+        pkgutil --expand "$pkg" "$RUNNER_TEMP/crylo-pkg-audit"
+        scripts_dir="$(find "$RUNNER_TEMP/crylo-pkg-audit" -name Scripts -type d -print -quit)"
+        test -n "$scripts_dir"
+        test -f "$scripts_dir/postinstall"
+        sh -n "$scripts_dir/postinstall"
+        test -z "$(find "$RUNNER_TEMP/crylo-pkg-audit" -name 'preinstall' -print)"
+        echo "===== MAC PKG-ONLY INSTALLER GATE COMPLETE ====="
+    - name: Audit newly built PKG payload against approved source
+      shell: bash
+      env:
+        TARGET: mac-arm64
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$CRYLO_RELEASE_SOURCE"
+        git diff --exit-code HEAD -- electron/main.js electron/preload.js electron/src electron/security node-operator/runtime/src node-operator/runtime/abis node-operator/runtime/package.json node-operator/runtime/package-lock.json node-operator/protocol/schemas node-operator/protocol/validation node-operator/protocol/package.json node-operator/protocol/package-lock.json
+        art="$GITHUB_WORKSPACE/electron/dist"
+        payload="$RUNNER_TEMP/testnet41-payload"
+        export AUDIT_NATIVE="$GITHUB_WORKSPACE/build/$TARGET/bin"
+        for name in CryLo-daemon CryLo-wallet CryLo-wallet-rpc; do test -s "$AUDIT_NATIVE/$name"; done
+        mkdir -p "$payload"
+        expected=1
+        if [[ "$TARGET" == linux-* ]]; then
+          export AUDIT_PLATFORM=linux
+          pkg="$(find "$art" -maxdepth 1 -type f -name '*.AppImage' -print)"
+          test -f "$pkg"
+          sha256sum "$pkg"
+          # Validate and extract SquashFS without executing the AppImage.
+          offset="$(python3 - "$pkg" <<'PYCODE'
+        import mmap, struct, subprocess, sys
+        with open(sys.argv[1], 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            start=0
+            while True:
+                pos=data.find(b'hsqs',start)
+                if pos<0: raise SystemExit('AppImage SquashFS superblock missing')
+                if pos+96<=len(data) and struct.unpack_from('<HH',data,pos+28)==(4,0):
+                    result=subprocess.run(['unsquashfs','-s','-o',str(pos),sys.argv[1]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                    if result.returncode==0:
+                        print(pos)
+                        break
+                start=pos+4
+        PYCODE
+          )"
+          unsquashfs -no-progress -o "$offset" -d "$payload/appimage" "$pkg"
+          deb="$(find "$art" -maxdepth 1 -type f -name '*.deb' -print)"
+          if [ "$TARGET" = linux-x64 ] || [ -n "$deb" ]; then
+            test -f "$deb"
+            sha256sum "$deb"
+            dpkg-deb -x "$deb" "$payload/deb"
+            expected=2
+          fi
+        else
+          export AUDIT_PLATFORM=mac
+          pkg="$(find "$art" -maxdepth 1 -type f -name '*.pkg' -print)"
+          test -f "$pkg"
+          shasum -a 256 "$pkg"
+          pkgutil --expand-full "$pkg" "$payload/mac"
+        fi
+        count=0
+        while IFS= read -r archive; do
+          export AUDIT_ASAR="$archive"
+          echo "Auditing exact installer payload: $archive"
+          (cd electron && node --input-type=module <<'JS'
+        import { extractFile } from '@electron/asar';
+        import fs from 'node:fs';
+        import path from 'node:path';
+        import crypto from 'node:crypto';
+        import { execFileSync } from 'node:child_process';
+        const asar = process.env.AUDIT_ASAR;
+        const resources = path.dirname(asar);
+        const root = path.resolve('..');
+        const equal = (a,b,label) => {
+          if (!a.equals(b)) throw Error('Packaged source mismatch: '+label);
+        };
+        const tracked = (...args) => execFileSync('git',['-C',root,'ls-files','-z','--',...args],{encoding:'utf8'}).split('\0').filter(Boolean);
+        const files = ['electron/main.js','electron/preload.js','electron/src/app.js','electron/src/index.html',...tracked('electron/security','electron/src/abis','electron/src/node-center').filter(f=>/\.(js|json)$/.test(f)&&!f.endsWith('.test.js'))];
+        for(const f of new Set(files)) {
+          if(process.env.AUDIT_PLATFORM==='mac' && f==='electron/security/macos-update-client.js') {
+            equal(fs.readFileSync(path.join(resources,'macos-update/macos-update-client.js')),fs.readFileSync(path.join(root,f)),f);
+          } else {
+            equal(extractFile(asar,path.normalize(f.slice('electron/'.length))),fs.readFileSync(path.join(root,f)),f);
+          }
+        }
+        for(const f of tracked('node-operator/runtime/src','node-operator/runtime/abis','node-operator/runtime/package.json','node-operator/runtime/package-lock.json')) {
+          equal(fs.readFileSync(path.join(resources,'operator-runtime',f.slice('node-operator/runtime/'.length))),fs.readFileSync(path.join(root,f)),f);
+        }
+        for(const f of tracked('node-operator/protocol/schemas','node-operator/protocol/validation','node-operator/protocol/package.json','node-operator/protocol/package-lock.json')) {
+          equal(fs.readFileSync(path.join(resources,'protocol',f.slice('node-operator/protocol/'.length))),fs.readFileSync(path.join(root,f)),f);
+        }
+        if(process.env.AUDIT_PLATFORM==='mac') for(const [src,dst] of [
+          ['scripts/release/macos-package-trust.js','macos-package-trust.js'],
+          ['scripts/release/macos-unsigned-update-stage.js','macos-unsigned-update-stage.js'],
+          ['scripts/release/keys/crylo-testnet-release-ed25519-public.pem','crylo-testnet-release-ed25519-public.pem'],
+          ['electron/security/macos-update-client.js','macos-update-client.js'],
+          ['scripts/release/macos-installed-update.js','macos-installed-update.js'],
+          ['scripts/release/macos-installed-release-state.js','macos-installed-release-state.js']
+        ]) {
+          equal(fs.readFileSync(path.join(resources,'macos-update',dst)),fs.readFileSync(path.join(root,src)),src);
+          console.log('PASS: exact external Mac update-trust resource '+dst);
+        }
+        const platform = process.env.AUDIT_PLATFORM;
+        const ext = platform==='win'?'.exe':'';
+        const native=path.join(resources,'bin',platform);
+        for(const file of ['CryLo-daemon'+ext,'CryLo-wallet-rpc'+ext]) {
+          const b=fs.readFileSync(path.join(native,file));
+          equal(b,fs.readFileSync(path.join(process.env.AUDIT_NATIVE,file)),file);
+          console.log('Verified native '+file+' SHA256 '+crypto.createHash('sha256').update(b).digest('hex'));
+        }
+        if(!fs.statSync(path.join(native,'BINARY-MANIFEST.txt')).size) throw Error('Missing native manifest');
+        const version=JSON.parse(fs.readFileSync(path.join(resources,'operator-runtime/package.json'),'utf8')).version;
+        if(version!=='2.0.5') throw Error('Unexpected node service version: '+version);
+        if(platform==='win') {
+          const manifest=JSON.parse(fs.readFileSync(path.join(native,'WINDOWS-BUILD-RUNTIME-MANIFEST.json'),'utf8'));
+          for(const dll of manifest.runtime) {
+            const b=fs.readFileSync(path.join(native,dll.file));
+            if(b.length!==dll.size||crypto.createHash('sha256').update(b).digest('hex')!==dll.sha256) throw Error('DLL mismatch '+dll.file);
+          }
+        }
+        console.log('PASS: '+new Set(files).size+' wallet and security source files; canonical ABI, node runtime '+version+' and native binaries match approved source/candidate.');
+        JS
+          )
+          count=$((count+1))
+        done < <(find "$payload" -type f -name app.asar -print)
+        test "$count" = "$expected"
+        echo "PASS: audited $count newly built installer payload(s) from $CRYLO_RELEASE_SOURCE"
+    - name: Record actual native and installer hashes
+      shell: bash
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/crylo-final-parity"
+        test "$(git rev-parse HEAD)" = '598e6d4171a116aa4c27aab8ffc63fb281eb063a'
+        shasum -a 256 build/mac-arm64/bin/CryLo-daemon build/mac-arm64/bin/CryLo-wallet build/mac-arm64/bin/CryLo-wallet-rpc > "$out/NATIVE-SHA256SUMS.txt"
+        shasum -a 256 electron/dist/*.pkg > "$out/PKG-SHA256SUMS.txt"
+        git diff --exit-code HEAD -- src external cmake contrib/depends CMakeLists.txt tests translations electron/package.json electron/package-lock.json node-operator/runtime/package-lock.json
+    - name: Retain exact-baseline native binaries, PKG and provenance
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: crylo-testnet41-mac-arm64-UNSIGNED
+        path: |-
+          build/mac-arm64/bin/CryLo-daemon
+          build/mac-arm64/bin/CryLo-wallet
+          build/mac-arm64/bin/CryLo-wallet-rpc
+          electron/dist/*.pkg
+          ${{ runner.temp }}/crylo-final-parity/*
+        if-no-files-found: error
+        retention-days: 30
+        compression-level: 0
+
