@@ -348,6 +348,74 @@ jobs:
           node -e "const fs=require('fs'),c=require('crypto');const p='contrib/depends/patches/openssl/openssl-3.5.9-mingw-warning-compat.patch';const d=c.createHash('sha256').update(fs.readFileSync(p)).digest('hex');if(d!=='fc55415905380d6cb7ccb81c6b3c722142e7668b67f77d024f29d531f34f4700')throw Error('Windows OpenSSL MinGW patch bytes have changed: '+d);"
           if errorlevel 1 exit /b 1
           echo PASS: trusted LF MinGW OpenSSL patch on Windows checkout
+      - name: Verify latest wallet fixes and existing custody and node gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ "$RUNNER_OS" = macOS ]; then
+            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
+          elif [ "$RUNNER_OS" = Windows ]; then
+            export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
+            export TMP="$TEMP"
+          fi
+          node --check electron/main.js
+          node --check electron/src/app.js
+          node --check node-operator/runtime/src/main.js
+          (cd electron && node --test test/inbound-full-amount.test.js test/nexus-history-refresh.test.js test/private-bridge-protocol.test.js test/private-v3-protocol-compatibility.test.js test/renderer-security.test.js test/node-activation.test.js test/activate-and-stage-node-renewal.test.js test/confirmed-node-renewal.test.js test/node-renewal-staging.test.js test/validator-renewal-staging.test.js test/node-activation-checkpoint.test.js test/validator-reward-authorization.test.js test/node-center-*.test.js)
+          if [ "$RUNNER_OS" = macOS ]; then
+            (cd electron && node --test test/macos-installed-updater.test.js)
+          fi
+          (cd electron && node --test security/bounded-payment-plan.test.js security/bounded-wallet-operation.test.js security/bridge-bounded-transfer.test.js security/consolidation-tracker.test.js security/sponsored-bridge-plan.test.js security/nexus-onboarding-loop.test.js)
+          npm --prefix electron audit --omit=dev --audit-level=low
+          npm --prefix node-operator/runtime audit --omit=dev --audit-level=low
+          node --test scripts/tests/signed-update-contract.test.js electron/test/release-packaging-security.test.js
+          npm test --prefix node-operator/runtime
+          echo 'PASS: wallet, confirmed authorization, request coalescing, bridge custody, node service and updater gates'
+      - name: Exercise real Windows payment and bridge journals with protected ACLs
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const { journal, formatAtomic } = require('./electron/security/bounded-wallet-operation');
+          const { inboundJournal } = require('./electron/security/bridge-bounded-transfer');
+          const { protectNewDirectory, assertWindowsPrivatePath } = require('./electron/security/renewal-private-storage');
+          assert.equal(process.platform, 'win32');
+          const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'crylo-journal-acl-'));
+          const hash = n => n.toString(16).padStart(64, '0');
+          try {
+            protectNewDirectory(root);
+            assertWindowsPrivatePath(root, true);
+            const dir = path.join(root, 'payments');
+            const j = journal(dir, 'wallet');
+            assert.equal(j.read(), null);
+            j.record([hash(1)]);
+            assertWindowsPrivatePath(dir, true);
+            assert.deepEqual(journal(dir, 'wallet').read(), {version:1, hashes:[hash(1)]});
+            assert.throws(() => j.record([hash(2)]));
+            assert.throws(() => j.clear([hash(2)]));
+            j.clear([hash(1)]);
+            assert.equal(j.read(), null);
+            assert.equal(formatAtomic('9047000'), '0.00009047000');
+            const intent = {paymentId:'12345678abcdef90', sourceAddress:'A'.repeat(95),
+              destination:'B'.repeat(106), amountAtomic:'20000000000000'};
+            const b = inboundJournal(root);
+            assert.equal(b.read(), null);
+            b.record(intent, [hash(1), hash(2)]);
+            assertWindowsPrivatePath(path.join(root,'bridge-inbound-journal'), true);
+            assert.deepEqual(inboundJournal(root).read(), {version:1,...intent,hashes:[hash(1),hash(2)]});
+            assert.throws(() => b.record(intent,[hash(3)]));
+            b.clearMinted('deadbeef12345678');
+            assert.ok(b.read());
+            b.clearMinted(intent.paymentId);
+            assert.equal(b.read(), null);
+            console.log('PASS: actual Windows protected journals persist and reject duplicate or mismatched clearing');
+          } finally { fs.rmSync(root, {recursive:true,force:true}); }
+          JS
       - name: Initialize MSYS2
         shell: cmd
         run: |
@@ -504,74 +572,6 @@ jobs:
           set "CRYLO_JOBS=1"
           call crylo.cmd --check
           if errorlevel 1 exit /b 1
-      - name: Verify latest wallet fixes and existing custody and node gates
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          if [ "$RUNNER_OS" = macOS ]; then
-            export TMPDIR="$(node -p "require('node:fs').realpathSync(require('node:os').tmpdir())")"
-          elif [ "$RUNNER_OS" = Windows ]; then
-            export TEMP="$(node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())")"
-            export TMP="$TEMP"
-          fi
-          node --check electron/main.js
-          node --check electron/src/app.js
-          node --check node-operator/runtime/src/main.js
-          (cd electron && node --test test/inbound-full-amount.test.js test/nexus-history-refresh.test.js test/private-bridge-protocol.test.js test/private-v3-protocol-compatibility.test.js test/renderer-security.test.js test/node-activation.test.js test/activate-and-stage-node-renewal.test.js test/confirmed-node-renewal.test.js test/node-renewal-staging.test.js test/validator-renewal-staging.test.js test/node-activation-checkpoint.test.js test/validator-reward-authorization.test.js test/node-center-*.test.js)
-          if [ "$RUNNER_OS" = macOS ]; then
-            (cd electron && node --test test/macos-installed-updater.test.js)
-          fi
-          (cd electron && node --test security/bounded-payment-plan.test.js security/bounded-wallet-operation.test.js security/bridge-bounded-transfer.test.js security/consolidation-tracker.test.js security/sponsored-bridge-plan.test.js security/nexus-onboarding-loop.test.js)
-          npm --prefix electron audit --omit=dev --audit-level=low
-          npm --prefix node-operator/runtime audit --omit=dev --audit-level=low
-          node --test scripts/tests/signed-update-contract.test.js electron/test/release-packaging-security.test.js
-          npm test --prefix node-operator/runtime
-          echo 'PASS: wallet, confirmed authorization, request coalescing, bridge custody, node service and updater gates'
-      - name: Exercise real Windows payment and bridge journals with protected ACLs
-        shell: bash
-        run: |
-          set -euo pipefail
-          node <<'JS'
-          const assert = require('node:assert/strict');
-          const fs = require('node:fs');
-          const os = require('node:os');
-          const path = require('node:path');
-          const { journal, formatAtomic } = require('./electron/security/bounded-wallet-operation');
-          const { inboundJournal } = require('./electron/security/bridge-bounded-transfer');
-          const { protectNewDirectory, assertWindowsPrivatePath } = require('./electron/security/renewal-private-storage');
-          assert.equal(process.platform, 'win32');
-          const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'crylo-journal-acl-'));
-          const hash = n => n.toString(16).padStart(64, '0');
-          try {
-            protectNewDirectory(root);
-            assertWindowsPrivatePath(root, true);
-            const dir = path.join(root, 'payments');
-            const j = journal(dir, 'wallet');
-            assert.equal(j.read(), null);
-            j.record([hash(1)]);
-            assertWindowsPrivatePath(dir, true);
-            assert.deepEqual(journal(dir, 'wallet').read(), {version:1, hashes:[hash(1)]});
-            assert.throws(() => j.record([hash(2)]));
-            assert.throws(() => j.clear([hash(2)]));
-            j.clear([hash(1)]);
-            assert.equal(j.read(), null);
-            assert.equal(formatAtomic('9047000'), '0.00009047000');
-            const intent = {paymentId:'12345678abcdef90', sourceAddress:'A'.repeat(95),
-              destination:'B'.repeat(106), amountAtomic:'20000000000000'};
-            const b = inboundJournal(root);
-            assert.equal(b.read(), null);
-            b.record(intent, [hash(1), hash(2)]);
-            assertWindowsPrivatePath(path.join(root,'bridge-inbound-journal'), true);
-            assert.deepEqual(inboundJournal(root).read(), {version:1,...intent,hashes:[hash(1),hash(2)]});
-            assert.throws(() => b.record(intent,[hash(3)]));
-            b.clearMinted('deadbeef12345678');
-            assert.ok(b.read());
-            b.clearMinted(intent.paymentId);
-            assert.equal(b.read(), null);
-            console.log('PASS: actual Windows protected journals persist and reject duplicate or mismatched clearing');
-          } finally { fs.rmSync(root, {recursive:true,force:true}); }
-          JS
       - name: Build Windows native binaries and matching Electron without signing
         shell: cmd
         run: |
