@@ -4,8 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
-const renderer = fs.readFileSync(path.join(__dirname, '../src/app.js'), 'utf8');
+// Source slices use LF markers; normalize checkout line endings in the test only.
+const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8').replace(/\r\n/g, '\n');
+const renderer = fs.readFileSync(path.join(__dirname, '../src/app.js'), 'utf8').replace(/\r\n/g, '\n');
 
 test('loading an existing bound Nexus wallet never initiates registration or writes', async () => {
   const start = main.indexOf("secureIpcHandle('nexus-wallet-load',");
