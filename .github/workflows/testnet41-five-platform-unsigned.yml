@@ -459,7 +459,7 @@ jobs:
             patch diffutils tar wget curl \
             mingw-w64-x86_64-zstd mingw-w64-x86_64-zlib \
             mingw-w64-x86_64-readline mingw-w64-x86_64-ncurses \
-            mingw-w64-x86_64-miniupnpc mingw-w64-x86_64-openssl
+            mingw-w64-x86_64-openssl
           mkdir -p /tmp/crylo-msys2-pinned
           cd /tmp/crylo-msys2-pinned
           # The -4 Boost pair predates the ICU 79 rebuild of Boost 1.92.0-5.
@@ -478,6 +478,7 @@ jobs:
           mingw-w64-x86_64-icu-78.3-4-any.pkg.tar.zst 8486a018aca2e56d1fcd2eed2069011f2e1da02e03af72b38916ee06cbe7203f
           mingw-w64-x86_64-libiconv-1.19-1-any.pkg.tar.zst 21e334d0911f25de75d3e18e0697648bcecfa9658256d600cad0827d719c2f35
           mingw-w64-x86_64-protobuf-36.2-2-any.pkg.tar.zst 38d0354a0f1eb3904799ef6b5287330eeda39c96eb1249076edfb733dca92f93
+          mingw-w64-x86_64-miniupnpc-2.3.5-1-any.pkg.tar.zst 49d8daf5bc8a1d0cd869f59780332b523400cd5e887c980cb42fea9cb3ef09dc
           PINS
           archives=()
           : > EXPECTED-PACKAGES.txt
@@ -503,7 +504,7 @@ jobs:
             sha256sum "$file"
             archives+=("$file")
           done < packages.txt
-          test "${#archives[@]}" = 12
+          test "${#archives[@]}" = 13
           pacman -U --noconfirm "${archives[@]}"
           sha256sum ./*.pkg.tar.zst > VERIFIED-ARCHIVE-SHA256SUMS.txt
           pacman -Q > INSTALLED-PACKAGES.txt
@@ -518,7 +519,7 @@ jobs:
             fi
           done < EXPECTED-PACKAGES.txt
           test "$mismatches" = 0
-          echo 'PASS: all 12 exact approved archive versions installed together'
+          echo 'PASS: all 13 exact approved archive versions installed together'
           for tool in x86_64-w64-mingw32-gcc cmake make pkg-config python3 protoc patch curl perl tar; do
             command -v "$tool"
           done
