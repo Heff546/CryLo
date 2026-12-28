@@ -54,6 +54,7 @@ jobs:
           node --check scripts/release/linux-native-update-preflight.js
           node --check scripts/crylo.js
           node --test security/tests/linux-native-update-preflight.test.js
+          node --test scripts/tests/deploy-linux-native-services.test.js
           test -s contrib/depends/packages/boost.mk
           test -s contrib/depends/packages/openssl.mk
           test -s contrib/depends/packages/hidapi.mk
@@ -674,6 +675,7 @@ jobs:
           grep -Fq 'crylo_ringct_large_spend.' <<< "$test_listing"
           grep -Fq 'explicit_picker_window_bounds' <<< "$test_listing"
           grep -Fq 'cumulative_output_boundary' <<< "$test_listing"
+          grep -Fq 'mature_treasury_reward_is_in_candidate_window' <<< "$test_listing"
           # Historical Monero fixture tests require wallet_00fd416a.keys,
           # which is not part of the CryLo repository. Do not fabricate that
           # key file or silently report legacy migration compatibility.

@@ -9771,10 +9771,13 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
     std::unique_ptr<gamma_picker> gamma;
     if (has_rct)
     {
-      // CryLo FIX: use the mined-money unlock window as the exclusion boundary
-      // instead of Monero's default (3 blocks). CryLo Chain locks coinbase outputs much longer.
-      gamma.reset(new gamma_picker(rct_offsets, GAMMA_SHAPE, GAMMA_SCALE,
-          CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW));
+      // Use the same minimum age as is_transfer_unlocked and the
+      // get_outs.bin maturity check below. CryLo coinbase outputs have
+      // individual unlock times: the blanket mined-money window can
+      // exclude a mature treasury output from its own saved ring.
+      // Individual daemon unlock, age, key and commitment checks remain
+      // mandatory for both the real output and the selected decoys.
+      gamma.reset(new gamma_picker(rct_offsets));
     }
 
     size_t num_selected_transfers = 0;

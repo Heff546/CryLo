@@ -290,3 +290,25 @@ TEST(crylo_ringct_large_spend, cumulative_output_boundary)
     ASSERT_LT(picked, end);
   }
 }
+
+
+TEST(crylo_ringct_large_spend, mature_treasury_reward_is_in_candidate_window)
+{
+  // At a 3949-block chain tip, each block contributes five outputs.
+  // The newest mature block is included by the normal wallet picker.
+  // The older blanket 60-block boundary incorrectly excludes it.
+  std::vector<uint64_t> offsets(3949);
+  for (size_t i = 0; i < offsets.size(); ++i)
+    offsets[i] = 5 * (i + 1);
+
+  tools::gamma_picker wallet_picker(offsets);
+  tools::gamma_picker old_picker(offsets, 19.28, 1.0 / 1.61,
+      CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW);
+
+  const auto mature_block = offsets.size() - CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE;
+  const auto treasury_index = offsets[mature_block] - 1;
+  ASSERT_LT(treasury_index, wallet_picker.get_num_rct_outs());
+  ASSERT_GE(treasury_index, old_picker.get_num_rct_outs());
+  ASSERT_EQ(offsets[mature_block], wallet_picker.get_num_rct_outs());
+  ASSERT_GE(offsets[mature_block + 1] - 1, wallet_picker.get_num_rct_outs());
+}

@@ -219,250 +219,32 @@ function waitForProbe(check, attempts = 40) {
   return false;
 }
 
-function restartSystemService(service) {
-  return spawnSync(
-    'sudo',
-    ['systemctl', 'restart', service],
-    {
-      cwd: root,
-      env: process.env,
-      stdio: 'inherit',
-      shell: false
-    }
-  );
-}
+function deployInfrastructureRelease(authorization) {
+  if (process.platform !== 'linux') return;
 
-function deployInfrastructureRelease() {
-  if (process.platform !== 'linux') {
-    return;
+  const { deployLinuxNativeServices } = require('./release/deploy-linux-native-services.js');
+
+  try {
+    deployLinuxNativeServices({
+      native: expectedNativeBin(),
+      commit: authorization?.gitCommit,
+      probe,
+      waitForProbe,
+      privileged(args) {
+        const result = spawnSync('sudo', args, {
+          cwd: root,
+          env: process.env,
+          stdio: 'inherit',
+          shell: false
+        });
+        if (result.error || result.status !== 0) {
+          throw new Error('Managed native deployment command failed: ' + args[0]);
+        }
+      }
+    });
+  } catch (error) {
+    fail(error.message);
   }
-
-  const roles = [
-    {
-      service: 'crylo-anchor.service',
-      label: 'Canonical Anchor',
-      config: '/etc/crylo/crylo-anchor.conf'
-    },
-    {
-      service: 'crylo-relay.service',
-      label: 'Public Relay',
-      config: '/etc/crylo/crylo-relay.conf'
-    }
-  ];
-
-  const role = roles.find(
-    (candidate) => probe(
-      'systemctl',
-      ['is-active', '--quiet', candidate.service]
-    ).ok
-  );
-
-  if (!role) {
-    return;
-  }
-
-  const { service, label, config } = role;
-
-  if (!fs.existsSync(config)) {
-    fail(`The ${label} configuration was not found: ${config}`);
-  }
-
-  const configText = fs.readFileSync(config, 'utf8');
-
-  function configValue(name, fallback) {
-    const expression = new RegExp(
-      '^\\s*' + name + '\\s*=\\s*(.+?)\\s*$',
-      'm'
-    );
-
-    const match = configText.match(expression);
-
-    return match ? match[1] : fallback;
-  }
-
-  const configuredRpcHost = configValue(
-    'rpc-bind-ip',
-    '127.0.0.1'
-  );
-
-  const rpcHost =
-    configuredRpcHost === '0.0.0.0'
-      ? '127.0.0.1'
-      : configuredRpcHost;
-
-  const rpcPort = configValue(
-    'rpc-bind-port',
-    '22641'
-  );
-
-  const rpcUrl =
-    `http://${rpcHost}:${rpcPort}/json_rpc`;
-
-  const native = expectedNativeBin();
-
-  if (!native) {
-    fail(`Unable to determine the ${label} release binary.`);
-  }
-
-  const source = path.join(
-    native.directory,
-    native.daemon
-  );
-
-  const target = '/opt/crylo/bin/CryLo-daemon';
-  const staged = `${target}.new`;
-
-  if (!fs.existsSync(source)) {
-    fail(`The new ${label} daemon was not found: ${source}`);
-  }
-
-  if (!fs.existsSync(target)) {
-    fail(`The deployed ${label} daemon was not found: ${target}`);
-  }
-
-  const commit = git(
-    ['rev-parse', '--short=10', 'HEAD'],
-    true
-  );
-
-  const generated = new Date()
-    .toISOString()
-    .replace(/[-:]/g, '')
-    .replace(/\.\d{3}Z$/, 'Z');
-
-  const backup =
-    `${target}.before-${commit}.${generated}.bak`;
-
-  function rollback(message) {
-    console.error(`ERROR: ${message}`);
-    console.error(`Restoring the previous ${label} daemon...`);
-
-    run('sudo', ['cp', '-a', backup, target]);
-
-    const rollbackRestart = restartSystemService(service);
-
-    if (
-      rollbackRestart.error ||
-      rollbackRestart.status !== 0
-    ) {
-      fail(
-        `${label} rollback was copied into place, but its service ` +
-        'could not be restarted.'
-      );
-    }
-
-    fail(
-      `${label}: the previous daemon was restored and restarted.`
-    );
-  }
-
-  console.log();
-  console.log(`===== DEPLOYING ${label.toUpperCase()} RELEASE =====`);
-  console.log(`Source: ${source}`);
-  console.log(`Target: ${target}`);
-  console.log(`Backup: ${backup}`);
-  console.log(`RPC health endpoint: ${rpcUrl}`);
-
-  run('sudo', [
-    'install',
-    '-o', 'root',
-    '-g', 'root',
-    '-m', '0755',
-    source,
-    staged
-  ]);
-
-  run('sudo', [staged, '--version']);
-  run('sudo', ['cp', '-a', target, backup]);
-  run('sudo', ['mv', staged, target]);
-
-  const restart = restartSystemService(service);
-
-  if (restart.error || restart.status !== 0) {
-    rollback(`The ${label} service restart failed.`);
-  }
-
-  const serviceReady = waitForProbe(
-    () => probe(
-      'systemctl',
-      ['is-active', '--quiet', service]
-    ).ok,
-    40
-  );
-
-  if (!serviceReady) {
-    rollback(
-      `${label}: the service did not become active.`
-    );
-  }
-
-  const mainPid = probe(
-    'systemctl',
-    [
-      'show',
-      service,
-      '--property=MainPID',
-      '--value'
-    ]
-  );
-
-  if (!mainPid.ok || !/^\d+$/.test(mainPid.stdout)) {
-    rollback(
-      `${label}: the service did not report a valid process ID.`
-    );
-  }
-
-  const executable = probe(
-    'readlink',
-    ['-f', `/proc/${mainPid.stdout}/exe`]
-  );
-
-  if (!executable.ok || executable.stdout !== target) {
-    rollback(
-      `${label}: the service is not running the deployed daemon.`
-    );
-  }
-
-  const rpcReady = waitForProbe(() => {
-    const response = probe(
-      'curl',
-      [
-        '--fail',
-        '--silent',
-        '--max-time', '2',
-        '-H', 'Content-Type: application/json',
-        '-d',
-        '{"jsonrpc":"2.0","id":"0","method":"get_info"}',
-        rpcUrl
-      ]
-    );
-
-    if (!response.ok) {
-      return false;
-    }
-
-    try {
-      const body = JSON.parse(response.stdout);
-
-      return (
-        body &&
-        body.result &&
-        body.result.status === 'OK' &&
-        body.result.offline === false
-      );
-    } catch (_) {
-      return false;
-    }
-  }, 120);
-
-  if (!rpcReady) {
-    rollback(
-      `${label}: RPC did not become healthy.`
-    );
-  }
-
-  console.log(`${label} deployment verified successfully.`);
-  console.log(`Running daemon: ${binaryVersion(target)}`);
 }
 
 const releaseVerifierScript = path.join(
@@ -3736,7 +3518,7 @@ function update() {
     }
   }
 
-  deployInfrastructureRelease();
+  deployInfrastructureRelease(authorization);
   installUserCommand();
   installLinuxDesktopLaunchers();
   installWindowsDesktopLaunchers();
