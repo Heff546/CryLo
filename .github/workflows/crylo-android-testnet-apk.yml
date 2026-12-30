@@ -155,11 +155,18 @@ jobs:
           for i in $(seq 1 30); do test -s "$RUNNER_TEMP/gate.json" && break; sleep 1; done
           test -s "$RUNNER_TEMP/gate.json"
           pin=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).pin' "$RUNNER_TEMP/gate.json")
-          timeout 180 adb shell am instrument -w -r -e mode mine -e pin "$pin" -e port 22686 "$instrumentation" | tee "$RUNNER_TEMP/mining.txt"
+          # Keep the actual TLS endpoint identity and authentication intact. Only the
+          # isolated emulator TCP route uses adb reverse instead of the failed NAT alias.
+          timeout -k 2s 15s adb reverse tcp:22686 tcp:22686
+          timeout -k 2s 10s adb reverse --list | tee "$RUNNER_TEMP/reverse.txt"
+          grep -F 'tcp:22686 tcp:22686' "$RUNNER_TEMP/reverse.txt"
+          timeout -k 2s 180s adb shell am instrument -w -r -e mode mine -e transport adb-reverse -e pin "$pin" -e port 22686 "$instrumentation" | tee "$RUNNER_TEMP/mining.txt"
+          grep -F 'INSTRUMENTATION_RESULT: nativeHash=PASS' "$RUNNER_TEMP/mining.txt"
+          grep -F 'INSTRUMENTATION_RESULT: wrongPin=PASS' "$RUNNER_TEMP/mining.txt"
           grep -F 'PASS_ANDROID_HASH_SHARE_PIN_REVOCATION' "$RUNNER_TEMP/mining.txt"
           grep -F 'PASS: Android share matched independently computed native reference' "$RUNNER_TEMP/fixture.log"
           grep -F 'PASS: Revocation issued' "$RUNNER_TEMP/fixture.log"
-          printf '%s\n' 'Android x86_64 emulator: real device key, certificate rejection, authenticated job, native share hash, revocation PASS' 'ARM64 Android: compiled, physical device runtime not verified' 'Upstream proxy and wallet approval are controlled test doubles; live testnet validation pending' > artifacts/VALIDATION.txt
+          printf '%s\n' 'Android x86_64 emulator (isolated ADB reverse TCP route): real device key, certificate rejection, authenticated job, native share hash, revocation PASS' 'ARM64 Android: compiled, physical device runtime not verified' 'Upstream proxy and wallet approval are controlled test doubles; live LAN and testnet validation pending' > artifacts/VALIDATION.txt
           (cd artifacts && sha256sum CryLo-Miner-testnet-candidate.apk reference-hash.txt SOURCE-COMMIT.txt VALIDATION.txt > SHA256SUMS)
       - name: Emulator diagnostics on failure
         timeout-minutes: 1

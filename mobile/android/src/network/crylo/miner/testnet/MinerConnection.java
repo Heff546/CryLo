@@ -17,6 +17,7 @@ final class MinerConnection implements AutoCloseable {
     private static final java.util.concurrent.Semaphore ENGINE=new java.util.concurrent.Semaphore(1);
     private final String host,pin;
     private final int port;
+    private final InetSocketAddress tcpEndpoint;
     private final Listener listener;
     private volatile boolean closed=false;
     private volatile SSLSocket socket;
@@ -31,8 +32,15 @@ final class MinerConnection implements AutoCloseable {
     private OutputStream out;
     private final AtomicBoolean pendingShare=new AtomicBoolean();
     MinerConnection(String host,int port,String pin,Listener listener){
+        this(host,port,pin,listener,false);
+    }
+    // Package-private instrumentation seam. Production UI always uses the four-argument
+    // constructor. Reverse ADB changes TCP routing only, never the TLS peer identity.
+    MinerConnection(String host,int port,String pin,Listener listener,boolean emulatorReverse){
         if(!privateIp(host)||port<1024||port>65535||!pin.matches("[a-f0-9]{64}"))throw new IllegalArgumentException("Invalid host configuration");
+        if(emulatorReverse&&!"10.0.2.2".equals(host))throw new IllegalArgumentException("Invalid emulator test endpoint");
         this.host=host;this.port=port;this.pin=pin;this.listener=listener;
+        this.tcpEndpoint=new InetSocketAddress(emulatorReverse?"127.0.0.1":host,port);
     }
     static boolean privateIp(String s){
         if(!s.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}"))return false;
@@ -58,7 +66,7 @@ final class MinerConnection implements AutoCloseable {
         }},new SecureRandom());
         Socket plain=new Socket();
         try{
-            plain.connect(new InetSocketAddress(host,port),5000);
+            plain.connect(tcpEndpoint,5000);
             SSLSocket s=(SSLSocket)ctx.getSocketFactory().createSocket(plain,host,port,true);
             socket=s;
             if(closed)throw new IOException();
