@@ -1,0 +1,45 @@
+name: CryLo Android ARM64 runner preflight
+
+on:
+  push:
+    branches:
+      - release/testnet37-unified
+    paths:
+      - .github/workflows/crylo-android-arm64-runner-preflight.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-arm64-toolchain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify Android SDK and ARM64 NDK compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Runner architecture: $(uname -m)"
+          echo "SDK root: ${ANDROID_SDK_ROOT:-${ANDROID_HOME:-unset}}"
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$sdk"
+          test -d "$sdk"
+          ndk=""
+          for candidate in "$sdk"/ndk/*; do
+            if test -x "$candidate/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"; then
+              ndk="$candidate"
+            fi
+          done
+          test -n "$ndk" || { echo "::error::No installed NDK with Android ARM64 API 26 compiler"; exit 1; }
+          cat "$ndk/source.properties"
+          compiler="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
+          "$compiler" --version
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          printf '%s\n' 'extern "C" int crylo_android_preflight() { return 42; }' > "$work/probe.cpp"
+          "$compiler" -shared -fPIC -O2 "$work/probe.cpp" -o "$work/libcrylo-preflight.so"
+          readelf -h "$work/libcrylo-preflight.so"
+          readelf -h "$work/libcrylo-preflight.so" | grep -q 'AArch64'
+          echo "ANDROID ARM64 NDK CROSS-COMPILE: PASS"
+          echo "Runner and NDK only. No miner, wallet, or release artifacts built."
