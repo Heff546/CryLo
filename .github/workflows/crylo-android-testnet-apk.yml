@@ -1,0 +1,78 @@
+name: CryLo Android testnet engine APK
+on:
+  push:
+    branches: [release/testnet37-unified]
+    paths: ['mobile/android/**', '.github/workflows/crylo-android-testnet-apk.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Build CryLo engine and reference hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          ndk=""
+          for candidate in "$sdk"/ndk/*; do
+            if test -x "$candidate/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"; then ndk="$candidate"; fi
+          done
+          test -n "$ndk"
+          cmake -S mobile/android -B "$RUNNER_TEMP/host" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/host" --target crylo-reference -j2
+          mkdir -p "$RUNNER_TEMP/apk/assets"
+          "$RUNNER_TEMP/host/crylo-reference" > "$RUNNER_TEMP/apk/assets/reference-hash.txt"
+          grep -Ex '[0-9a-f]{64}' "$RUNNER_TEMP/apk/assets/reference-hash.txt"
+          cmake -S mobile/android -B "$RUNNER_TEMP/arm" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
+            -DARCH_ID=aarch64 -DARM_ID=aarch64 -DARCH=armv8-a -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/arm" --target crylo_mobile -j2
+          mkdir -p "$RUNNER_TEMP/apk/lib/arm64-v8a"
+          cp "$RUNNER_TEMP/arm/libcrylo_mobile.so" "$RUNNER_TEMP/apk/lib/arm64-v8a/"
+          readelf -h "$RUNNER_TEMP/apk/lib/arm64-v8a/libcrylo_mobile.so" | grep AArch64
+          cp external/randomwow/LICENSE "$RUNNER_TEMP/apk/assets/RANDOMWOW-LICENSE"
+          cp LICENSE "$RUNNER_TEMP/apk/assets/CRYLO-LICENSE"
+      - name: Package and verify test-signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          platform="$sdk/platforms/android-35/android.jar"
+          test -f "$platform"
+          bt=""
+          for candidate in "$sdk"/build-tools/*; do
+            if test -x "$candidate/aapt2" && test -x "$candidate/d8" && test -x "$candidate/apksigner"; then bt="$candidate"; fi
+          done
+          test -n "$bt"
+          work="$RUNNER_TEMP/apk"
+          mkdir -p "$work/classes" "$work/dex" artifacts
+          javac --release 8 -cp "$platform" -d "$work/classes" mobile/android/src/network/crylo/miner/testnet/MainActivity.java
+          mapfile -t classes < <(find "$work/classes" -name '*.class')
+          "$bt/d8" --min-api 26 --lib "$platform" --output "$work/dex" "${classes[@]}"
+          "$bt/aapt2" link -I "$platform" --manifest mobile/android/AndroidManifest.xml -o "$work/unsigned.apk"
+          cp "$work/dex/classes.dex" "$work/"
+          (cd "$work" && zip -q -0 unsigned.apk classes.dex lib/arm64-v8a/libcrylo_mobile.so assets/reference-hash.txt assets/RANDOMWOW-LICENSE assets/CRYLO-LICENSE)
+          "$bt/zipalign" -P 16 -f 4 "$work/unsigned.apk" "$work/aligned.apk"
+          keytool -genkeypair -keystore "$work/test.jks" -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 90 -dname 'CN=CryLo Android CI test only'
+          "$bt/apksigner" sign --ks "$work/test.jks" --ks-pass pass:android --key-pass pass:android --out artifacts/CryLo-Miner-testnet-engine-arm64.apk "$work/aligned.apk"
+          "$bt/apksigner" verify --verbose artifacts/CryLo-Miner-testnet-engine-arm64.apk
+          "$bt/zipalign" -c -P 16 4 artifacts/CryLo-Miner-testnet-engine-arm64.apk
+          "$bt/aapt2" dump badging artifacts/CryLo-Miner-testnet-engine-arm64.apk
+          cp "$work/assets/reference-hash.txt" artifacts/
+          git rev-parse HEAD > artifacts/SOURCE-COMMIT.txt
+          (cd artifacts && sha256sum * > SHA256SUMS)
+          echo "APK TEST SIGNATURE: VERIFIED"
+          echo "DEVICE HASH PARITY: PENDING PHYSICAL ANDROID TEST"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crylo-android-testnet-engine-apk
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7
