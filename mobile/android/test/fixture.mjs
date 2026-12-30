@@ -30,9 +30,11 @@ const proxy=net.createServer(s=>{
         while((i=buffer.indexOf("\n"))>=0){
             const m=JSON.parse(buffer.slice(0,i));buffer=buffer.slice(i+1);
             if(m.method==="login"){
+                console.log("FIXTURE: authenticated client reached upstream login");
                 if(m.params.login!==payoutAddress||m.params.pass!=="fixture")throw Error("Wrong upstream login");
                 s.write(JSON.stringify({id:1,result:{id:"fixture-session",status:"OK",extensions:["nicehash"],job}})+"\n");
             }else if(m.method==="submit"){
+                console.log("FIXTURE: received native share");
                 if(m.params.job_id!==job.job_id||m.params.id!=="fixture-session"||!m.params.nonce.endsWith("ab"))throw Error("Invalid share routing or assigned byte");
                 const blob=job.blob.slice(0,78)+m.params.nonce+job.blob.slice(86);
                 const actual=execFileSync(reference,[job.seed_hash,blob],{encoding:"utf8",timeout:30000}).trim();
@@ -49,4 +51,5 @@ const proxy=net.createServer(s=>{
 await new Promise((res,rej)=>{proxy.once("error",rej);proxy.listen(0,"127.0.0.1",res)});
 gate=await openMobileMiningGate({bindIp:"127.0.0.1",bindPort:22686,proxyPort:proxy.address().port,tlsOptions:{key,cert},payoutAddress,proxyPassword:"fixture",sessions,healthy:async()=>true});
 writeFileSync(readyFile,JSON.stringify({pin:proxyId,port:22686}));
+console.log("FIXTURE: TLS gateway ready");
 process.on("SIGTERM",async()=>{await gate.close();proxy.close(()=>process.exit(verified?0:1))});

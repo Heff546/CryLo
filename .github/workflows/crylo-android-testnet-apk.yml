@@ -9,7 +9,7 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -88,6 +88,7 @@ jobs:
           "$bt/zipalign" -f 4 "$work/test-unsigned.apk" "$work/test-aligned.apk"
           "$bt/apksigner" sign --ks "$work/test.jks" --ks-pass pass:android --key-pass pass:android --out "$work/instrumentation.apk" "$work/test-aligned.apk"
       - name: Run real Android emulator mining handshake and share verification
+        timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
@@ -115,9 +116,18 @@ jobs:
           emulator_pid=$!
           fixture_pid=""
           cleanup() {
-            if [[ -n "$fixture_pid" ]]; then kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" || true; fi
-            adb emu kill >/dev/null 2>&1 || true
+            status=$?
+            trap - EXIT
+            if [[ "$status" != 0 ]]; then
+              timeout -k 2s 12s adb logcat -d -t 500 > "$RUNNER_TEMP/android-logcat.txt" 2>&1 || true
+              for file in mining.txt fixture.log android-logcat.txt; do
+                if test -f "$RUNNER_TEMP/$file"; then echo "===== $file ====="; tail -n 100 "$RUNNER_TEMP/$file"; fi
+              done
+            fi
+            if [[ -n "$fixture_pid" ]]; then kill "$fixture_pid" 2>/dev/null || true; fi
+            timeout -k 2s 8s adb emu kill >/dev/null 2>&1 || true
             kill "$emulator_pid" 2>/dev/null || true
+            exit "$status"
           }
           trap cleanup EXIT
           adb start-server
@@ -127,13 +137,13 @@ jobs:
           done
           for i in $(seq 1 150); do
             kill -0 "$emulator_pid" || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
-            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            if [[ "$(timeout -k 2s 8s adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
             sleep 2
           done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
-          adb shell input keyevent 82
-          adb install artifacts/CryLo-Miner-testnet-candidate.apk
-          adb install "$RUNNER_TEMP/apk/instrumentation.apk"
+          test "$(timeout -k 2s 8s adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          timeout -k 2s 15s adb shell input keyevent 82
+          timeout -k 2s 90s adb install --no-incremental artifacts/CryLo-Miner-testnet-candidate.apk
+          timeout -k 2s 90s adb install --no-incremental "$RUNNER_TEMP/apk/instrumentation.apk"
           # Only the separate instrumentation APK exposes these test entry points.
           instrumentation=network.crylo.miner.testnet.instrumentation/network.crylo.miner.testnet.MinerInstrumentation
           timeout 60 adb shell am instrument -w -r -e mode enroll "$instrumentation" | tee "$RUNNER_TEMP/enrollment.txt"
@@ -152,13 +162,15 @@ jobs:
           printf '%s\n' 'Android x86_64 emulator: real device key, certificate rejection, authenticated job, native share hash, revocation PASS' 'ARM64 Android: compiled, physical device runtime not verified' 'Upstream proxy and wallet approval are controlled test doubles; live testnet validation pending' > artifacts/VALIDATION.txt
           (cd artifacts && sha256sum CryLo-Miner-testnet-candidate.apk reference-hash.txt SOURCE-COMMIT.txt VALIDATION.txt > SHA256SUMS)
       - name: Emulator diagnostics on failure
+        timeout-minutes: 1
         if: failure()
         run: |
           for file in emulator.log mining.txt fixture.log enrollment.txt; do
             if test -f "$RUNNER_TEMP/$file"; then tail -n 100 "$RUNNER_TEMP/$file"; fi
           done
           sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          "$sdk/platform-tools/adb" logcat -d -t 300 || true
+          # The emulator has already been stopped by the test cleanup. Never wait for adb here.
+          if test -f "$RUNNER_TEMP/android-logcat.txt"; then tail -n 100 "$RUNNER_TEMP/android-logcat.txt"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: crylo-android-testnet-mining-candidate

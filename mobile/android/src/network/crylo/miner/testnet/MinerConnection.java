@@ -21,6 +21,12 @@ final class MinerConnection implements AutoCloseable {
     private volatile boolean closed=false;
     private volatile SSLSocket socket;
     private volatile MiningJob job;
+    private volatile String failureStage="none";
+    String failureStage(){return failureStage;}
+    private void failure(String stage,Throwable e){
+        failureStage=stage+":"+e.getClass().getSimpleName();
+        android.util.Log.w("CryLoMiner",failureStage);
+    }
     private final AtomicLong hashes=new AtomicLong(),accepted=new AtomicLong(),rejected=new AtomicLong();
     private OutputStream out;
     private final AtomicBoolean pendingShare=new AtomicBoolean();
@@ -67,17 +73,23 @@ final class MinerConnection implements AutoCloseable {
     }
     private synchronized void send(JSONObject msg)throws Exception{if(closed)throw new IOException();out.write((msg.toString()+"\n").getBytes(StandardCharsets.UTF_8));out.flush();}
     private void readLoop(){
+        String stage="tls";
         try{
             update("Connecting");SSLSocket s=connect();out=s.getOutputStream();
             InputStream in=new BufferedInputStream(s.getInputStream());
+            stage="hello";
             send(new JSONObject().put("type","hello").put("deviceId",DeviceIdentity.deviceId()));
             JSONObject c=line(in);if(c.length()!=2||!"challenge".equals(c.getString("type")))throw new IOException();
             String challenge=c.getString("challenge");
             if(!pin.equals(new JSONArray(challenge).getString(1)))throw new SecurityException();
+            stage="challenge-sign";
             String sig=new JSONObject(DeviceIdentity.signLoginChallenge(challenge)).getString("signature");
+            stage="auth";
             send(new JSONObject().put("type","auth").put("signature",sig));
             JSONObject first=line(in);if(!"job".equals(first.getString("type"))||first.length()!=2)throw new IOException();
+            stage="job-parse";
             job=new MiningJob(first.getJSONObject("job"));s.setSoTimeout(130000);
+            stage="mining-read";
             update("Mining");new Thread(this::mine,"crylo-pow").start();
             while(!closed){
                 JSONObject m=line(in);String type=m.getString("type");
@@ -89,11 +101,12 @@ final class MinerConnection implements AutoCloseable {
                     update("Mining");
                 }else throw new IOException();
             }
-        }catch(Exception e){if(!closed)update("Disconnected or authorization rejected");}
+        }catch(Exception e){if(!closed){failure(stage,e);update("Disconnected or authorization rejected");}}
         finally{close();}
     }
     private void mine(){
         boolean acquired=false;long handle=0;String seed="";MiningJob previous=null;int nonce=0;long last=0;
+        String stage="native-open";
         try{
             ENGINE.acquire();acquired=true;
             while(!closed){
@@ -101,6 +114,7 @@ final class MinerConnection implements AutoCloseable {
                 if(!seed.equals(j.seed)){if(handle!=0){PowEngine.close(handle);handle=0;}handle=PowEngine.open(j.seed);if(handle==0)throw new IOException();seed=j.seed;}
                 if(previous==null||!previous.id.equals(j.id)||!previous.blob.equals(j.blob)){nonce=0;}previous=j;
                 if(nonce>=0x1000000){Thread.sleep(100);continue;}
+                stage="native-hash";
                 String n=j.nonce(nonce++);String h=PowEngine.hash(handle,j.withNonce(n));
                 if(!h.matches("[a-f0-9]{64}"))throw new IOException();hashes.incrementAndGet();
                 if(!closed&&j==job&&j.qualifies(h)){
@@ -109,7 +123,7 @@ final class MinerConnection implements AutoCloseable {
                 }
                 long now=System.nanoTime();if(now-last>1_000_000_000L&&!closed){last=now;update("Mining");}
             }
-        }catch(Exception e){if(!closed)update("Mining stopped");close();}
+        }catch(Exception|LinkageError e){if(!closed){failure(stage,e);update("Mining stopped");}close();}
         finally{if(handle!=0)PowEngine.close(handle);if(acquired)ENGINE.release();}
     }
     public void close(){closed=true;SSLSocket s=socket;if(s!=null)try{s.close();}catch(IOException ignored){}}
