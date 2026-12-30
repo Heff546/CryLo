@@ -96,7 +96,21 @@ jobs:
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
           sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
-          echo no | avdmanager create avd --force -n crylo-ci -k "system-images;android-35;google_apis;x86_64"
+          # Use an explicit shared AVD directory for both Java SDK tools and emulator.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/crylo-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd_path="$ANDROID_AVD_HOME/crylo-ci.avd"
+          printf 'no\n' | avdmanager create avd --force -n crylo-ci -k "system-images;android-35;google_apis;x86_64" -p "$avd_path"
+          test -s "$avd_path/config.ini"
+          # avdmanager versions may place the locator in a different user directory.
+          # Generate the locator for the verified SDK-generated config, not a custom device image.
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd_path" > "$ANDROID_AVD_HOME/crylo-ci.ini"
+          emulator -list-avds | tee "$RUNNER_TEMP/avds.txt"
+          grep -Fx crylo-ci "$RUNNER_TEMP/avds.txt"
+          emulator -accel-check
           emulator -avd crylo-ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on -memory 4096 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
           fixture_pid=""
@@ -106,8 +120,13 @@ jobs:
             kill "$emulator_pid" 2>/dev/null || true
           }
           trap cleanup EXIT
-          timeout 300 adb wait-for-device
+          adb start-server
+          for i in $(seq 1 20); do
+            kill -0 "$emulator_pid" || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
+            if timeout 15 adb wait-for-device; then break; fi
+          done
           for i in $(seq 1 150); do
+            kill -0 "$emulator_pid" || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
             if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
             sleep 2
           done
@@ -138,7 +157,8 @@ jobs:
           for file in emulator.log mining.txt fixture.log enrollment.txt; do
             if test -f "$RUNNER_TEMP/$file"; then tail -n 100 "$RUNNER_TEMP/$file"; fi
           done
-          adb logcat -d -t 300 || true
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          "$sdk/platform-tools/adb" logcat -d -t 300 || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: crylo-android-testnet-mining-candidate
