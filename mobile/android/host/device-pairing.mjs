@@ -37,7 +37,7 @@ export class MiningDeviceSessions{
     this.#proxyId=proxyId;this.#payoutAddress=payoutAddress;this.#now=now;this.#newNonce=newNonce;
   }
   // Only invoke with a successfully enrolled, locally approved record; persisted
-  // records must be revalidated by the host integration before restoration.
+  // records must come from the protected host registry tied to this proxy and payout.
   admit(record){
     requireOk(record.proxyId===this.#proxyId&&record.payoutAddress===this.#payoutAddress,"wrong proxy payout");
     deviceKey({v:1,deviceId:record.deviceId,devicePublicKey:record.devicePublicKey,nonce:"0".repeat(64)});

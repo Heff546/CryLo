@@ -15,7 +15,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify mining-only enrollment contract
-        run: node --test mobile/android/host/device-pairing.test.mjs
+        run: node --test mobile/android/host/*.test.mjs
       - name: Build CryLo engine and reference hash
         shell: bash
         run: |
