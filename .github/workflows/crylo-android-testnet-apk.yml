@@ -162,6 +162,7 @@ jobs:
           grep -F 'tcp:22686 tcp:22686' "$RUNNER_TEMP/reverse.txt"
           timeout -k 2s 180s adb shell am instrument -w -r -e mode mine -e transport adb-reverse -e pin "$pin" -e port 22686 "$instrumentation" | tee "$RUNNER_TEMP/mining.txt"
           grep -F 'INSTRUMENTATION_RESULT: nativeHash=PASS' "$RUNNER_TEMP/mining.txt"
+          grep -F 'INSTRUMENTATION_RESULT: challengeValidation=PASS' "$RUNNER_TEMP/mining.txt"
           grep -F 'INSTRUMENTATION_RESULT: wrongPin=PASS' "$RUNNER_TEMP/mining.txt"
           grep -F 'PASS_ANDROID_HASH_SHARE_PIN_REVOCATION' "$RUNNER_TEMP/mining.txt"
           grep -F 'PASS: Android share matched independently computed native reference' "$RUNNER_TEMP/fixture.log"

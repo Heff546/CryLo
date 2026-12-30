@@ -45,16 +45,26 @@ final class DeviceIdentity {
             .put("devicePublicKey",Base64.encodeToString(der,Base64.NO_WRAP))
             .put("nonce",hex(nonce)).toString();
     }
+    static final class ChallengeException extends IllegalArgumentException {
+        ChallengeException(String reason){super(reason);}
+    }
+    // Server remains authoritative for the single-use 60-second expiry.
+    // Allow only a small future-clock skew on the client, not an expired challenge.
+    static void validateLoginChallenge(String challenge,String deviceId,long now)throws Exception{
+        if(challenge.length()>512)throw new ChallengeException("length");
+        JSONArray a=new JSONArray(challenge);
+        if(a.length()!=5||!"crylo-mobile-mining-login-v1".equals(a.getString(0)))throw new ChallengeException("domain");
+        if(!a.getString(1).matches("[a-f0-9]{64}")||!deviceId.equals(a.getString(2))||!a.getString(3).matches("[a-f0-9]{64}"))throw new ChallengeException("binding");
+        if(!(a.get(4) instanceof Number))throw new ChallengeException("expiry-type");
+        long expires=a.getLong(4);
+        if(expires<now)throw new ChallengeException("expired");
+        if(expires>now+65_000)throw new ChallengeException("future-clock");
+        if(!a.toString().equals(challenge))throw new ChallengeException("canonical");
+    }
     static String signLoginChallenge(String challenge)throws Exception{
-        if(challenge.length()>512)throw new IllegalArgumentException();
         KeyStore k=store();
         String deviceId=id(k.getCertificate(ALIAS).getPublicKey().getEncoded());
-        JSONArray a=new JSONArray(challenge);
-        long expires=a.getLong(4),now=System.currentTimeMillis();
-        if(a.length()!=5||!"crylo-mobile-mining-login-v1".equals(a.getString(0))
-            ||!a.getString(1).matches("[a-f0-9]{64}")||!deviceId.equals(a.getString(2))
-            ||!a.getString(3).matches("[a-f0-9]{64}")||expires<now||expires>now+60_000
-            ||!a.toString().equals(challenge))throw new IllegalArgumentException();
+        validateLoginChallenge(challenge,deviceId,System.currentTimeMillis());
         Signature s=Signature.getInstance("SHA256withECDSA");
         s.initSign((java.security.PrivateKey)k.getKey(ALIAS,null));
         s.update(challenge.getBytes(StandardCharsets.UTF_8));

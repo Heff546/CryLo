@@ -26,6 +26,7 @@ final class MinerConnection implements AutoCloseable {
     String failureStage(){return failureStage;}
     private void failure(String stage,Throwable e){
         failureStage=stage+":"+e.getClass().getSimpleName();
+        if(e instanceof DeviceIdentity.ChallengeException)failureStage+=":"+e.getMessage();
         android.util.Log.w("CryLoMiner",failureStage);
     }
     private final AtomicLong hashes=new AtomicLong(),accepted=new AtomicLong(),rejected=new AtomicLong();

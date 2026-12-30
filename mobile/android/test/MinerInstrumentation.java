@@ -8,9 +8,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.io.InputStream;
+import org.json.JSONArray;
 
 public final class MinerInstrumentation extends Instrumentation {
     private Bundle arguments;
+    private static String challenge(String pin,String device,String nonce,long expires){
+        return new JSONArray().put("crylo-mobile-mining-login-v1").put(pin).put(device).put(nonce).put(expires).toString();
+    }
+    private static void mustReject(String ch,String id,long now,String reason)throws Exception{
+        try{DeviceIdentity.validateLoginChallenge(ch,id,now);}
+        catch(DeviceIdentity.ChallengeException e){if(reason.equals(e.getMessage()))return;throw e;}
+        throw new IllegalStateException("Challenge accepted: "+reason);
+    }
     @Override public void onCreate(Bundle args){super.onCreate(args);arguments=args;start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
@@ -33,6 +42,14 @@ public final class MinerInstrumentation extends Instrumentation {
                     if(!expected.equals(actual))throw new IllegalStateException("Android native reference hash mismatch");
                     result.putString("nativeHash","PASS");
                 }finally{PowEngine.close(handle);}
+                String id=DeviceIdentity.deviceId(),nonce=String.join("",java.util.Collections.nCopies(64,"b"));
+                long now=System.currentTimeMillis();
+                DeviceIdentity.validateLoginChallenge(challenge(pin,id,nonce,now+61_000),id,now);
+                mustReject(challenge(pin,id,nonce,now-1),id,now,"expired");
+                mustReject(challenge(pin,id,nonce,now+65_001),id,now,"future-clock");
+                mustReject(challenge(pin,id,nonce,now+60_000),nonce,now,"binding");
+                mustReject(" "+challenge(pin,id,nonce,now+60_000),id,now,"canonical");
+                result.putString("challengeValidation","PASS");
                 AtomicReference<String> lastState=new AtomicReference<>("not-started");
                 CountDownLatch bad=new CountDownLatch(1);AtomicBoolean badAccepted=new AtomicBoolean();
                 String wrong=(pin.startsWith("0")?"1":"0")+pin.substring(1);

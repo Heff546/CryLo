@@ -39,7 +39,9 @@ test("auth is single-use, expiring, device-bound and revocable",async()=>{
   assert.equal(sessions.authenticate(id,good),true);
   assert.equal(sessions.authenticate(id,good),false);
   assert.equal(sessions.authenticate(id,make(wrong.privateKey)),false);
-  const old=make();now+=61_000;
+  const oldChallenge=sessions.challenge(id);
+  assert.equal(JSON.parse(oldChallenge)[4]-now,60_000);
+  const old=sign("sha256",Buffer.from(oldChallenge),k.privateKey).toString("base64");now+=60_001;
   assert.equal(sessions.authenticate(id,old),false);
   const revoked=make();sessions.revoke(id);
   assert.equal(sessions.authenticate(id,revoked),false);
