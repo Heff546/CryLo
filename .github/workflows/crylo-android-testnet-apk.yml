@@ -14,6 +14,8 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
+      - name: Verify mining-only enrollment contract
+        run: node --test mobile/android/host/device-pairing.test.mjs
       - name: Build CryLo engine and reference hash
         shell: bash
         run: |
@@ -53,7 +55,7 @@ jobs:
           test -n "$bt"
           work="$RUNNER_TEMP/apk"
           mkdir -p "$work/classes" "$work/dex" artifacts
-          javac --release 8 -cp "$platform" -d "$work/classes" mobile/android/src/network/crylo/miner/testnet/MainActivity.java
+          javac --release 8 -cp "$platform" -d "$work/classes" mobile/android/src/network/crylo/miner/testnet/*.java
           mapfile -t classes < <(find "$work/classes" -name '*.class')
           "$bt/d8" --min-api 26 --lib "$platform" --output "$work/dex" "${classes[@]}"
           "$bt/aapt2" link -I "$platform" --manifest mobile/android/AndroidManifest.xml -o "$work/unsigned.apk"

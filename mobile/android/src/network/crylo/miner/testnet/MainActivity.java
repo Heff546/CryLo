@@ -2,6 +2,8 @@ package network.crylo.miner.testnet;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.content.Intent;
+import android.text.InputType;
 import android.os.Bundle;
 import android.widget.*;
 import android.graphics.Color;
@@ -55,7 +57,40 @@ public final class MainActivity extends Activity {
         test.setEnabled(engineLoaded);
         test.setOnClickListener(v -> verify());
         add(page,test,14);
+        add(page,label("Device enrollment",20,INK),32);
+        add(page,label("Generate a public pairing request for the host computer. Your wallet stays on the host; this phone stores only a non-exported Android Keystore mining key.",16,MUTED),8);
+        Button pair = new Button(this);
+        pair.setText("Share pairing request");
+        pair.setOnClickListener(v -> {
+            try { share(DeviceIdentity.enrollmentRequest()); }
+            catch (Exception error) { status.setText("Device identity could not be created."); }
+        });
+        add(page,pair,12);
+        EditText challenge = new EditText(this);
+        challenge.setHint("Host mining challenge");
+        challenge.setTextColor(INK);
+        challenge.setHintTextColor(MUTED);
+        challenge.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        challenge.setSingleLine(true);
+        challenge.setSaveEnabled(false);
+        add(page,challenge,12);
+        Button sign = new Button(this);
+        sign.setText("Verify device challenge");
+        sign.setOnClickListener(v -> {
+            String input=challenge.getText().toString().trim();
+            challenge.setText("");
+            try { share(DeviceIdentity.signLoginChallenge(input)); }
+            catch (Exception error) { status.setText("Invalid or expired mining challenge."); }
+        });
+        add(page,sign,8);
+        add(page,label("Enrollment protocol test only. Live mining connection is not enabled.",14,MUTED),12);
         setContentView(scroll);
+    }
+    private void share(String message) {
+        Intent intent=new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TEXT,message);
+        startActivity(Intent.createChooser(intent,"Share mining device proof"));
     }
     private String expected() throws Exception {
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(getAssets().open("reference-hash.txt"), "UTF-8"))) {
