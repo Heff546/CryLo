@@ -1,0 +1,105 @@
+name: CryLo Android ARM64 mining engine
+
+on:
+  push:
+    branches:
+      - release/testnet37-unified
+    paths:
+      - .github/workflows/crylo-android-arm64-mining-engine.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-arm64-engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Retrieve exact CryLo source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Configure existing Android toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -d "$sdk"
+          ndk=""
+          for candidate in "$sdk"/ndk/*; do
+            if test -x "$candidate/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"; then
+              ndk="$candidate"
+            fi
+          done
+          test -n "$ndk"
+          echo "NDK=$ndk" >> "$GITHUB_ENV"
+          cat "$ndk/source.properties"
+          git rev-parse HEAD
+          grep -F 'RandomWOW' external/randomwow/src/configuration.h
+      - name: Build native reference and Android ARM64 engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/crylo-engine" artifacts
+          cat > "$RUNNER_TEMP/crylo-engine/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.22)
+          project(CryLoAndroidEngineProbe LANGUAGES C CXX)
+          set(CMAKE_CXX_STANDARD 11)
+          set(BUILD_SHARED_LIBS ON)
+          add_subdirectory("$ENV{GITHUB_WORKSPACE}/external/randomwow" randomwow)
+          add_executable(crylo-hash-probe probe.cpp)
+          target_include_directories(crylo-hash-probe PRIVATE "$ENV{GITHUB_WORKSPACE}/external/randomwow/src")
+          target_link_libraries(crylo-hash-probe PRIVATE randomx)
+          CMAKE
+          cat > "$RUNNER_TEMP/crylo-engine/probe.cpp" <<'CPP'
+          #include "randomx.h"
+          #include <cstdio>
+          int main() {
+            const unsigned char seed[32] = {1,2,3,4};
+            const unsigned char blob[] = {0x43,0x72,0x79,0x4c,0x6f,0x01};
+            unsigned char hash[RANDOMX_HASH_SIZE];
+            randomx_cache* cache = randomx_alloc_cache(RANDOMX_FLAG_DEFAULT);
+            if (!cache) return 1;
+            randomx_init_cache(cache, seed, sizeof(seed));
+            randomx_vm* vm = randomx_create_vm(RANDOMX_FLAG_DEFAULT, cache, nullptr);
+            if (!vm) { randomx_release_cache(cache); return 2; }
+            randomx_calculate_hash(vm, blob, sizeof(blob), hash);
+            randomx_destroy_vm(vm);
+            randomx_release_cache(cache);
+            for (unsigned char c : hash) std::printf("%02x", static_cast<unsigned>(c));
+            std::puts("");
+            return 0;
+          }
+          CPP
+          cmake -S "$RUNNER_TEMP/crylo-engine" -B "$RUNNER_TEMP/host" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/host" --target crylo-hash-probe -j 2
+          "$RUNNER_TEMP/host/crylo-hash-probe" > artifacts/reference-hash.txt
+          grep -Ex '[0-9a-f]{64}' artifacts/reference-hash.txt
+          cmake -S "$RUNNER_TEMP/crylo-engine" -B "$RUNNER_TEMP/android" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
+            -DARCH_ID=aarch64 -DARM_ID=aarch64 -DARCH=armv8-a -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/android" --target crylo-hash-probe -j 2
+          cp "$RUNNER_TEMP/android/randomwow/librandomx.so" artifacts/
+          cp "$RUNNER_TEMP/android/crylo-hash-probe" artifacts/
+          cp external/randomwow/src/randomx.h artifacts/
+          cp external/randomwow/LICENSE artifacts/RANDOMWOW-LICENSE
+          readelf -h artifacts/librandomx.so
+          readelf -h artifacts/crylo-hash-probe
+          readelf -h artifacts/librandomx.so | grep -q 'AArch64'
+          readelf -h artifacts/crylo-hash-probe | grep -q 'AArch64'
+          readelf -Ws artifacts/librandomx.so | grep -E 'GLOBAL.*randomx_calculate_hash$' > artifacts/hash-symbol.txt
+          readelf -d artifacts/librandomx.so > artifacts/dynamic-dependencies.txt
+          git rev-parse HEAD > artifacts/SOURCE-COMMIT.txt
+          cp "$NDK/source.properties" artifacts/NDK-SOURCE.properties
+          (cd artifacts && sha256sum * > SHA256SUMS)
+          echo "CRYLO ANDROID ARM64 ENGINE: COMPILED"
+          echo "ANDROID DEVICE HASH PARITY: NOT YET TESTED"
+      - name: Preserve Android mining engine candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crylo-android-arm64-engine-candidate
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7
