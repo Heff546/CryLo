@@ -1,5 +1,6 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="network.crylo.miner.testnet" android:versionCode="2" android:versionName="0.2-testnet-pairing">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="network.crylo.miner.testnet" android:versionCode="3" android:versionName="0.3-testnet-mining">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="CryLo Miner Testnet" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

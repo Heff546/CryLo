@@ -1,4 +1,4 @@
-name: CryLo Android testnet engine APK
+name: CryLo Android testnet mining candidate
 on:
   push:
     branches: [release/testnet37-unified]
@@ -9,7 +9,7 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -39,6 +39,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/apk/lib/arm64-v8a"
           cp "$RUNNER_TEMP/arm/libcrylo_mobile.so" "$RUNNER_TEMP/apk/lib/arm64-v8a/"
           readelf -h "$RUNNER_TEMP/apk/lib/arm64-v8a/libcrylo_mobile.so" | grep AArch64
+          cmake -S mobile/android -B "$RUNNER_TEMP/x64" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
+            -DARCH_ID=x86_64 -DARM_ID=x86_64 -DARCH=default -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/x64" --target crylo_mobile -j2
+          mkdir -p "$RUNNER_TEMP/apk/lib/x86_64"
+          cp "$RUNNER_TEMP/x64/libcrylo_mobile.so" "$RUNNER_TEMP/apk/lib/x86_64/"
+          readelf -h "$RUNNER_TEMP/apk/lib/x86_64/libcrylo_mobile.so" | grep 'X86-64'
           cp external/randomwow/LICENSE "$RUNNER_TEMP/apk/assets/RANDOMWOW-LICENSE"
           cp LICENSE "$RUNNER_TEMP/apk/assets/CRYLO-LICENSE"
       - name: Package and verify test-signed APK
@@ -60,21 +68,80 @@ jobs:
           "$bt/d8" --min-api 26 --lib "$platform" --output "$work/dex" "${classes[@]}"
           "$bt/aapt2" link -I "$platform" --manifest mobile/android/AndroidManifest.xml -o "$work/unsigned.apk"
           cp "$work/dex/classes.dex" "$work/"
-          (cd "$work" && zip -q -0 unsigned.apk classes.dex lib/arm64-v8a/libcrylo_mobile.so assets/reference-hash.txt assets/RANDOMWOW-LICENSE assets/CRYLO-LICENSE)
+          (cd "$work" && zip -q -0 unsigned.apk classes.dex lib/arm64-v8a/libcrylo_mobile.so lib/x86_64/libcrylo_mobile.so assets/reference-hash.txt assets/RANDOMWOW-LICENSE assets/CRYLO-LICENSE)
           "$bt/zipalign" -P 16 -f 4 "$work/unsigned.apk" "$work/aligned.apk"
           keytool -genkeypair -keystore "$work/test.jks" -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 90 -dname 'CN=CryLo Android CI test only'
-          "$bt/apksigner" sign --ks "$work/test.jks" --ks-pass pass:android --key-pass pass:android --out artifacts/CryLo-Miner-testnet-engine-arm64.apk "$work/aligned.apk"
-          "$bt/apksigner" verify --verbose artifacts/CryLo-Miner-testnet-engine-arm64.apk
-          "$bt/zipalign" -c -P 16 4 artifacts/CryLo-Miner-testnet-engine-arm64.apk
-          "$bt/aapt2" dump badging artifacts/CryLo-Miner-testnet-engine-arm64.apk
+          "$bt/apksigner" sign --ks "$work/test.jks" --ks-pass pass:android --key-pass pass:android --out artifacts/CryLo-Miner-testnet-candidate.apk "$work/aligned.apk"
+          "$bt/apksigner" verify --verbose artifacts/CryLo-Miner-testnet-candidate.apk
+          "$bt/zipalign" -c -P 16 4 artifacts/CryLo-Miner-testnet-candidate.apk
+          "$bt/aapt2" dump badging artifacts/CryLo-Miner-testnet-candidate.apk
           cp "$work/assets/reference-hash.txt" artifacts/
           git rev-parse HEAD > artifacts/SOURCE-COMMIT.txt
           (cd artifacts && sha256sum * > SHA256SUMS)
           echo "APK TEST SIGNATURE: VERIFIED"
-          echo "DEVICE HASH PARITY: PENDING PHYSICAL ANDROID TEST"
+          mkdir -p "$work/testclasses" "$work/testdex"
+          javac --release 8 -cp "$platform:$work/classes" -d "$work/testclasses" mobile/android/test/MinerInstrumentation.java
+          mapfile -t testclasses < <(find "$work/testclasses" -name '*.class')
+          "$bt/d8" --min-api 26 --lib "$platform" --classpath "$work/classes" --output "$work/testdex" "${testclasses[@]}"
+          "$bt/aapt2" link -I "$platform" --manifest mobile/android/test/AndroidManifest.xml -o "$work/test-unsigned.apk"
+          (cd "$work/testdex" && zip -q -0 "$work/test-unsigned.apk" classes.dex)
+          "$bt/zipalign" -f 4 "$work/test-unsigned.apk" "$work/test-aligned.apk"
+          "$bt/apksigner" sign --ks "$work/test.jks" --ks-pass pass:android --key-pass pass:android --out "$work/instrumentation.apk" "$work/test-aligned.apk"
+      - name: Run real Android emulator mining handshake and share verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          export PATH="$sdk/platform-tools:$sdk/emulator:$sdk/cmdline-tools/latest/bin:$PATH"
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          echo no | avdmanager create avd --force -n crylo-ci -k "system-images;android-35;google_apis;x86_64"
+          emulator -avd crylo-ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on -memory 4096 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          fixture_pid=""
+          cleanup() {
+            if [[ -n "$fixture_pid" ]]; then kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" || true; fi
+            adb emu kill >/dev/null 2>&1 || true
+            kill "$emulator_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          timeout 300 adb wait-for-device
+          for i in $(seq 1 150); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb install artifacts/CryLo-Miner-testnet-candidate.apk
+          adb install "$RUNNER_TEMP/apk/instrumentation.apk"
+          # Only the separate instrumentation APK exposes these test entry points.
+          instrumentation=network.crylo.miner.testnet.instrumentation/network.crylo.miner.testnet.MinerInstrumentation
+          timeout 60 adb shell am instrument -w -r -e mode enroll "$instrumentation" | tee "$RUNNER_TEMP/enrollment.txt"
+          sed -n 's/^INSTRUMENTATION_RESULT: enrollment=//p' "$RUNNER_TEMP/enrollment.txt" | tr -d '\r\n' | base64 -d > "$RUNNER_TEMP/device.json"
+          test -s "$RUNNER_TEMP/device.json"
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/gate.key" -out "$RUNNER_TEMP/gate.pem" -days 1 -subj /CN=10.0.2.2 -addext subjectAltName=IP:10.0.2.2
+          node mobile/android/test/fixture.mjs "$RUNNER_TEMP/device.json" "$RUNNER_TEMP/gate.pem" "$RUNNER_TEMP/gate.key" "$RUNNER_TEMP/host/crylo-reference" "$RUNNER_TEMP/gate.json" > "$RUNNER_TEMP/fixture.log" 2>&1 &
+          fixture_pid=$!
+          for i in $(seq 1 30); do test -s "$RUNNER_TEMP/gate.json" && break; sleep 1; done
+          test -s "$RUNNER_TEMP/gate.json"
+          pin=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).pin' "$RUNNER_TEMP/gate.json")
+          timeout 180 adb shell am instrument -w -r -e mode mine -e pin "$pin" -e port 22686 "$instrumentation" | tee "$RUNNER_TEMP/mining.txt"
+          grep -F 'PASS_ANDROID_HASH_SHARE_PIN_REVOCATION' "$RUNNER_TEMP/mining.txt"
+          grep -F 'PASS: Android share matched independently computed native reference' "$RUNNER_TEMP/fixture.log"
+          grep -F 'PASS: Revocation issued' "$RUNNER_TEMP/fixture.log"
+          printf '%s\n' 'Android x86_64 emulator: real device key, certificate rejection, authenticated job, native share hash, revocation PASS' 'ARM64 Android: compiled, physical device runtime not verified' 'Upstream proxy and wallet approval are controlled test doubles; live testnet validation pending' > artifacts/VALIDATION.txt
+          (cd artifacts && sha256sum CryLo-Miner-testnet-candidate.apk reference-hash.txt SOURCE-COMMIT.txt VALIDATION.txt > SHA256SUMS)
+      - name: Emulator diagnostics on failure
+        if: failure()
+        run: |
+          for file in emulator.log mining.txt fixture.log enrollment.txt; do
+            if test -f "$RUNNER_TEMP/$file"; then tail -n 100 "$RUNNER_TEMP/$file"; fi
+          done
+          adb logcat -d -t 300 || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: crylo-android-testnet-engine-apk
+          name: crylo-android-testnet-mining-candidate
           path: artifacts/
           if-no-files-found: error
           retention-days: 7

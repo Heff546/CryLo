@@ -81,7 +81,7 @@ export async function openMobileMiningGate({bindIp,bindPort,tlsOptions,proxyPort
     function upstreamMessage(m){
       alive();
       if(m.id===1&&stage==="upstream"){
-        need(m.error==null&&m.result?.status==="OK"&&ident(m.result.id),"proxy login rejected");
+        need(m.error==null&&m.result?.status==="OK"&&ident(m.result.id)&&Array.isArray(m.result.extensions)&&m.result.extensions.includes("nicehash"),"proxy login rejected");
         sessionId=m.result.id;stage="mining";clearTimeout(timer);
         job(m.result.job);return;
       }
@@ -108,7 +108,9 @@ export async function openMobileMiningGate({bindIp,bindPort,tlsOptions,proxyPort
         onLines(upstream,upstreamMessage,close);return;
       }
       alive();need(stage==="mining"&&currentJob);
-      need(exact(m,["type","jobId","nonce","result"])&&m.type==="submit"&&m.jobId===currentJob.job_id&&hex(m.nonce,8)&&hex(m.result,64)&&pending.size<32);
+      need(exact(m,["type","jobId","nonce","result"])&&m.type==="submit"&&ident(m.jobId)&&hex(m.nonce,8)&&hex(m.result,64)&&pending.size<32);
+      if(m.jobId!==currentJob.job_id){send(client,{type:"result",accepted:false});return;}
+      need(m.nonce.slice(6).toLowerCase()===currentJob.blob.slice(84,86).toLowerCase(),"incorrect assigned nonce byte");
       const id=nextId++;pending.add(id);
       send(upstream,{id,jsonrpc:"2.0",method:"submit",params:{id:sessionId,job_id:m.jobId,nonce:m.nonce,result:m.result,algo:"rx/wow"}});
     },close);

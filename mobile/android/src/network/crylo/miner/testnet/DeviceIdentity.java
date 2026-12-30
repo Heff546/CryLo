@@ -35,6 +35,9 @@ final class DeviceIdentity {
     private static String id(byte[] der)throws Exception{
         return hex(MessageDigest.getInstance("SHA-256").digest(der));
     }
+    static String deviceId()throws Exception{
+        return id(store().getCertificate(ALIAS).getPublicKey().getEncoded());
+    }
     static String enrollmentRequest()throws Exception{
         byte[] der=store().getCertificate(ALIAS).getPublicKey().getEncoded();
         byte[] nonce=new byte[32];new SecureRandom().nextBytes(nonce);

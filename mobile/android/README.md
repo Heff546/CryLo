@@ -1,19 +1,9 @@
-# CryLo Android testnet miner — engine validation stage
-
-ARM64 Android APK intended for device hash-parity testing. No wallet, proxy connection, background mining, auto-start or transaction support is present in this stage. The APK is signed with an ephemeral CI test key, not an official release key.
-
-Build from CryLo's existing embedded proof-of-work source (the internal upstream library directory is unchanged) through the Android APK workflow. The same fixed input is hashed on the Linux host to generate the reference value packaged in the APK. On a physical Android device, tap Verify engine; PASS means one Android hash matched that host-produced reference.
-
-Payout-address binding and support for the approved CryLoProxy protocol must be verified before enabling network mining.
-
-## Device enrollment stage
-
-The Android Keystore creates a P-256 mining-device signing key. Pairing requests contain a public device key, identifier and fresh nonce only. The host enrollment contract invokes the existing wallet's get_address, sign and verify methods following explicit local approval, and rejects mismatched payout or ownership. The host challenge is single-use and expires after one minute. The phone can sign only mining-specific challenges and stores no wallet data. Unit tests use a simulated wallet RPC; live wallet and proxy integration are not yet validated. No internet permission is present in this candidate.
-
-## Host proxy adapter candidate
-
-The host-side TLS adapter connects exclusively to an already authorized CryLoProxy at loopback. It binds to an explicit private IPv4 address, accepts a mining-only device challenge response, uses the configured payout address only in the local proxy login, and permits only validated CryLo proof-of-work jobs and share submissions. Unsupported job fields (including signature key material) cause disconnection. The host-only POSIX launcher checks local testnet daemon health, restores protected persistent enrollment records, and closes connections after revocation or loss of daemon health. Live proxy configuration must be checked against the actual running proxy before deployment. It does not change or bypass proxy authorization, hashrate limits, or consensus. This stage is not a deployment or live proxy test.
-
-### Host candidate (non-root POSIX, testnet only)
-
-Use a host configuration JSON with `bindIp`, `bindPort`, `proxyPort`, `proxyConfig` (existing CryLoProxy config path), `tlsCert`, `tlsKey`, and `registryDir` (private directory). No passwords or wallet keys belong in this configuration. The certificate must identify the LAN address; the Android network client must pin its exact certificate fingerprint before connecting. With the desktop wallet open and its primary address matching the proxy payout, `node mobile/android/host/miner-host.mjs pair CONFIG REQUEST.json --approve` enrolls a device after local approval. `serve CONFIG` starts the gate; `revoke CONFIG DEVICE_ID` removes the enrollment and the running gate closes the corresponding session on its next health check. The desktop wallet is not required for serving jobs. Do not expose the legacy proxy or wallet RPC to mobile clients; the host gate does not itself reconfigure their listeners. This candidate has no Android network client yet and must not be enabled as an operational public service.
+# CryLo Mobile Miner — testnet candidate
+A foreground, one-CPU-thread mining extension to a desktop CryLo daemon and existing authorized CryLoProxy. The APK contains the existing CryLo proof-of-work library, and Android Keystore device authentication. The phone never accepts or stores a wallet address, wallet password, seed phrase or spending key. The app stores only the device key; host address/port/fingerprint fields are entered manually and not persisted. Mining stops when leaving the activity.
+ 
+## Host setup
+Use the existing non-root POSIX host launcher and protected registry. Host configuration JSON: `bindIp`, `bindPort`, `proxyPort`, `proxyConfig` (existing CryLoProxy config), `tlsCert`, `tlsKey`, `registryDir`. The proxy must have one local daemon upstream and allocate a unique nonce byte per session (nicehash extension); the mobile app preserves that byte. No legacy direct proxy or wallet RPC exposure to phones. The exact certificate fingerprint must be obtained locally and entered on the phone. The existing payout/authorization/fairness rules remain unchanged.
+With the desktop wallet open and matching the configured payout: share the device request, then use `node mobile/android/host/miner-host.mjs pair CONFIG REQUEST.json --approve`. Start the host gateway via `serve CONFIG`. Enter the host's private IPv4, gateway port and certificate SHA-256 in the phone, then Start mining. The desktop wallet may be closed after approval. Use `revoke CONFIG DEVICE_ID` for a lost device. Wallet RPC stays local.
+ 
+## Validation scope
+CI builds native ARM64 and x86_64 APK libraries, signs with a disposable test key, and attempts an Android x86_64 emulator test. A separate instrumentation APK drives the actual Android Keystore, pinned TLS client and native mining engine; a host fixture uses the real gateway and independently computes the submitted hash with the CryLo native reference. Mock approval and upstream proxy are deliberately isolated, with no real wallet or funds. Physical ARM64 execution, real installed proxy authorization, real wallet approval, thermal behavior, performance, and official release signing remain separate requirements. The candidate is not an official release.

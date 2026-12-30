@@ -68,7 +68,7 @@ test("TLS gate authenticates device, forwards shares, keeps payout host-only and
       const next=messages(s);
       (async()=>{
         login=await next();
-        s.write(JSON.stringify({id:1,result:{id:"session",status:"OK",job}})+"\n");
+        s.write(JSON.stringify({id:1,result:{id:"session",status:"OK",extensions:["nicehash"],job}})+"\n");
         submission=await next();
         s.write(JSON.stringify({id:submission.id,result:{status:"OK"}})+"\n");
       })().catch(()=>s.destroy());
@@ -85,7 +85,7 @@ test("TLS gate authenticates device, forwards shares, keeps payout host-only and
     client.write(JSON.stringify({type:"auth",signature:sign("sha256",Buffer.from(challenge.challenge),device.privateKey).toString("base64")})+"\n");
     const actual=await next();assert.deepEqual(actual,{type:"job",job});
     assert.equal(login.params.login,payout);assert.equal(login.params.pass,"host-only");assert.equal(login.params.agent,"CryLo-Proxy-Mobile/0.2");
-    client.write(JSON.stringify({type:"submit",jobId:job.job_id,nonce:"12345678",result:"11".repeat(32)})+"\n");
+    client.write(JSON.stringify({type:"submit",jobId:job.job_id,nonce:"12345600",result:"11".repeat(32)})+"\n");
     assert.deepEqual(await next(),{type:"result",accepted:true});
     assert.equal(submission.params.id,"session");assert.equal(submission.params.job_id,job.job_id);
     const closed=once(client,"close");sessions.revoke(deviceId);await closed;
