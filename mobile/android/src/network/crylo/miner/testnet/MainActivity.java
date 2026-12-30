@@ -48,8 +48,8 @@ public final class MainActivity extends Activity {
         add(page,label("CRYLO",32,ACCENT),0);
         add(page,label("Mobile miner",26,INK),8);
         add(page,label("TESTNET · ENGINE VALIDATION",12,MUTED),8);
-        add(page,label("RandomWOW ARM64",20,INK),32);
-        add(page,label("Run a single offline hash and compare it with the CryLo desktop reference. No mining connection, wallet credentials or background activity.",16,MUTED),8);
+        add(page,label("CryLo Proof-of-Work · ARM64",20,INK),32);
+        add(page,label("Run a single CryLo proof-of-work hash and compare it with the desktop reference. No mining connection, wallet credentials or background activity.",16,MUTED),8);
         status = label(engineLoaded ? "Ready for device hash verification." : "Native engine unavailable on this device.",16,INK);
         add(page,status,20);
         test = new Button(this);

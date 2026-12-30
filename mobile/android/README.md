@@ -2,7 +2,7 @@
 
 ARM64 Android APK intended for device hash-parity testing. No wallet, proxy connection, background mining, auto-start or transaction support is present in this stage. The APK is signed with an ephemeral CI test key, not an official release key.
 
-Build from the existing CryLo RandomWOW source through the Android APK workflow. The same fixed input is hashed on the Linux host to generate the reference value packaged in the APK. On a physical Android device, tap Verify engine; PASS means one Android hash matched that host-produced reference.
+Build from CryLo's existing embedded proof-of-work source (the internal upstream library directory is unchanged) through the Android APK workflow. The same fixed input is hashed on the Linux host to generate the reference value packaged in the APK. On a physical Android device, tap Verify engine; PASS means one Android hash matched that host-produced reference.
 
 Payout-address binding and support for the approved CryLoProxy protocol must be verified before enabling network mining.
 
@@ -12,7 +12,7 @@ The Android Keystore creates a P-256 mining-device signing key. Pairing requests
 
 ## Host proxy adapter candidate
 
-The host-side TLS adapter connects exclusively to an already authorized CryLoProxy at loopback. It binds to an explicit private IPv4 address, accepts a mining-only device challenge response, uses the configured payout address only in the local proxy login, and permits only validated RandomWOW jobs and share submissions. Unsupported job fields (including signature key material) cause disconnection. The host-only POSIX launcher checks local testnet daemon health, restores protected persistent enrollment records, and closes connections after revocation or loss of daemon health. Live proxy configuration must be checked against the actual running proxy before deployment. It does not change or bypass proxy authorization, hashrate limits, or consensus. This stage is not a deployment or live proxy test.
+The host-side TLS adapter connects exclusively to an already authorized CryLoProxy at loopback. It binds to an explicit private IPv4 address, accepts a mining-only device challenge response, uses the configured payout address only in the local proxy login, and permits only validated CryLo proof-of-work jobs and share submissions. Unsupported job fields (including signature key material) cause disconnection. The host-only POSIX launcher checks local testnet daemon health, restores protected persistent enrollment records, and closes connections after revocation or loss of daemon health. Live proxy configuration must be checked against the actual running proxy before deployment. It does not change or bypass proxy authorization, hashrate limits, or consensus. This stage is not a deployment or live proxy test.
 
 ### Host candidate (non-root POSIX, testnet only)
 
