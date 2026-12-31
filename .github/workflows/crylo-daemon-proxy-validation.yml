@@ -1,0 +1,84 @@
+name: CryLo daemon proxy authorization validation
+
+on:
+  push:
+    branches:
+      - release/testnet37-unified
+    paths:
+      - .github/workflows/crylo-daemon-proxy-validation.yml
+      - src/rpc/proxy_*.cpp
+      - src/rpc/proxy_*.h
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-authorization:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: recursive
+      - name: Install existing native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ca-certificates cmake libboost-all-dev libexpat1-dev libgmp-dev libhidapi-dev liblzma-dev libminiupnpc-dev libreadline-dev libsodium-dev libssl-dev libudev-dev libunbound-dev libusb-1.0-0-dev libuv1-dev libzmq3-dev libzstd-dev nettle-dev ninja-build pkg-config libgtest-dev python3-cryptography
+      - name: Execute restored authorization and work-budget unit tests
+        run: |
+          g++ -std=c++17 -O2 -Isrc tests/unit_tests/proxy_authorization.cpp tests/unit_tests/proxy_work_budget.cpp src/rpc/proxy_authorization.cpp src/rpc/proxy_session.cpp src/rpc/proxy_work_budget.cpp -o "$RUNNER_TEMP/proxy-unit-tests" -lgtest_main -lgtest -lcrypto -pthread
+          "$RUNNER_TEMP/proxy-unit-tests"
+      - name: Compile actual CryLo daemon
+        run: |
+          cmake -S . -B build-proxy-validation -G Ninja -D STATIC=OFF -D ARCH=x86-64 -D BUILD_TESTS=OFF -D BUILD_DOCUMENTATION=OFF -D BUILD_DEBUG_UTILITIES=OFF -D USE_DEVICE_TREZOR=OFF -D BUILD_GUI_DEPS=OFF -D CMAKE_BUILD_TYPE=Release
+          cmake --build build-proxy-validation --parallel 2 --target daemon
+          build-proxy-validation/bin/CryLo-daemon --version
+      - name: Verify restored routes with isolated testnet daemon
+        run: |
+          mkdir -p "$RUNNER_TEMP/crylo-proxy-validation"
+          build-proxy-validation/bin/CryLo-daemon --testnet --offline --non-interactive --data-dir "$RUNNER_TEMP/crylo-proxy-validation" --p2p-bind-ip 127.0.0.1 --rpc-bind-ip 127.0.0.1 --rpc-bind-port 22641 --log-file "$RUNNER_TEMP/proxy-daemon.log" > "$RUNNER_TEMP/proxy-daemon.stdout" 2>&1 &
+          DAEMON_PID=$!
+          trap 'kill "$DAEMON_PID" 2>/dev/null || true; wait "$DAEMON_PID" 2>/dev/null || true' EXIT
+          python3 - <<'PY'
+          import base64, json, time, urllib.request
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+          def rpc(method, params):
+              request = urllib.request.Request("http://127.0.0.1:22641/json_rpc", data=json.dumps({"jsonrpc":"2.0","id":"validation","method":method,"params":params}).encode(), headers={"Content-Type":"application/json"})
+              with urllib.request.urlopen(request, timeout=5) as response:
+                  return json.load(response)
+          for _ in range(60):
+              try:
+                  info = rpc("get_info", {})
+                  if "result" in info: break
+              except OSError:
+                  pass
+              time.sleep(1)
+          else:
+              raise RuntimeError("Local daemon unavailable")
+          assert info["result"]["nettype"] == "testnet", info
+          key = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+          public = base64.urlsafe_b64encode(key).decode().rstrip("=")
+          challenge = rpc("crylo_proxy_challenge", {"installation_public_key": public})
+          result = challenge["result"]
+          assert result["challenge_id"] and result["challenge"] and result["issued_at"]
+          print("DAEMON CHALLENGE: PASS")
+          rejected = rpc("crylo_proxy_open_session", {"challenge_id":result["challenge_id"],"lease":"invalid","lease_signature":"invalid","installation_signature":"invalid"})
+          assert "error" in rejected and rejected["error"]["code"] != -32601, rejected
+          print("INVALID AUTHORIZATION REJECTED: PASS")
+          rejected = rpc("crylo_proxy_get_block_template", {"session_id":"invalid","wallet_address":"","prev_block":"","extra_nonce":""})
+          assert "error" in rejected and rejected["error"]["code"] != -32601, rejected
+          print("UNAUTHORIZED WORK REJECTED: PASS")
+          print("NO LIVE AUTHORIZATION OR BLOCK SUBMISSION")
+          PY
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: crylo-proxy-daemon-diagnostics-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/proxy-daemon.log
+            ${{ runner.temp }}/proxy-daemon.stdout
+          if-no-files-found: warn
+          retention-days: 7

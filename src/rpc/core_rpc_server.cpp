@@ -57,6 +57,7 @@ using namespace epee;
 #include "rpc/rpc_payment_costs.h"
 #include "rpc/rpc_payment_signature.h"
 #include "core_rpc_server_error_codes.h"
+#include "proxy_authorization.h"
 #include "p2p/net_node.h"
 #include "version.h"
 
@@ -82,6 +83,35 @@ using namespace epee;
 
 namespace
 {
+  const std::vector<std::uint8_t> proxy_testnet_verification_key = {
+    0xec, 0xb2, 0x1e, 0x6e, 0x49, 0x30, 0x1c, 0x0a,
+    0x9f, 0x30, 0xcf, 0x58, 0x46, 0x29, 0x83, 0xe9,
+    0xd1, 0x23, 0xf5, 0x0a, 0xaf, 0xf0, 0xec, 0xfa,
+    0xcb, 0x9a, 0xc7, 0x26, 0x87, 0x5b, 0x83, 0x23
+  };
+
+  std::int64_t unix_seconds()
+  {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  }
+
+  std::uint64_t monotonic_milliseconds()
+  {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+
+  bool proxy_template_id(const cryptonote::block &input, std::string &output)
+  {
+    cryptonote::block canonical = input;
+    canonical.nonce = 0;
+    canonical.invalidate_hashes();
+    const cryptonote::blobdata blob = cryptonote::t_serializable_object_to_blob(canonical);
+    const std::vector<std::uint8_t> bytes(blob.begin(), blob.end());
+    return cryptonote::proxy_authorization_verifier::sha256_hex(bytes, output);
+  }
+
   class RPCTracker
   {
   public:
@@ -2000,6 +2030,162 @@ namespace cryptonote
     res.blockhashing_blob =  string_tools::buff_to_hex_nodelimer(hashing_blob);
     res.status = CORE_RPC_STATUS_OK;
     res.vote = 0;
+    return true;
+  }
+
+  bool core_rpc_server::on_proxy_challenge(const COMMAND_RPC_PROXY_CHALLENGE::request& req,
+    COMMAND_RPC_PROXY_CHALLENGE::response& res, epee::json_rpc::error& error_resp,
+    const connection_context*)
+  {
+    RPC_TRACKER(crylo_proxy_challenge);
+    if (nettype() != TESTNET)
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.message = "Proxy authorization is not configured for this network";
+      return false;
+    }
+    std::vector<std::uint8_t> installation_key;
+    if (!proxy_authorization_verifier::decode_base64url(req.installation_public_key, installation_key) ||
+        installation_key.size() != 32)
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.message = "Invalid proxy installation public key";
+      return false;
+    }
+    std::vector<std::uint8_t> random(32);
+    for (std::uint8_t &byte : random) byte = crypto::rand<std::uint8_t>();
+    const auto challenge = m_proxy_sessions.issue(installation_key, random, unix_seconds());
+    if (!challenge.issued)
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_INTERNAL_ERROR;
+      error_resp.message = "Unable to issue proxy challenge";
+      return false;
+    }
+    res.challenge_id = challenge.challenge_id;
+    res.challenge = challenge.challenge;
+    res.challenge_sha256 = challenge.challenge_sha256;
+    res.issued_at = challenge.issued_at;
+    res.expires_at = challenge.expires_at;
+    res.status = CORE_RPC_STATUS_OK;
+    return true;
+  }
+
+  bool core_rpc_server::on_proxy_open_session(const COMMAND_RPC_PROXY_OPEN_SESSION::request& req,
+    COMMAND_RPC_PROXY_OPEN_SESSION::response& res, epee::json_rpc::error& error_resp,
+    const connection_context*)
+  {
+    RPC_TRACKER(crylo_proxy_open_session);
+    if (nettype() != TESTNET)
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.message = "Proxy authorization is not configured for this network";
+      return false;
+    }
+    const auto session = m_proxy_sessions.open(req.challenge_id, req.lease,
+      req.lease_signature, req.installation_signature,
+      proxy_testnet_verification_key, "test-1", "crylo-testnet-v4", 1,
+      unix_seconds());
+    if (!session.opened)
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.message = session.error;
+      return false;
+    }
+    res.session_id = session.session_id;
+    res.expires_at = session.expires_at;
+    res.max_hashrate_hs = session.max_hashrate_hs;
+    res.status = CORE_RPC_STATUS_OK;
+    return true;
+  }
+
+  bool core_rpc_server::on_proxy_get_block_template(
+    const COMMAND_RPC_PROXY_GET_BLOCK_TEMPLATE::request& req,
+    COMMAND_RPC_PROXY_GET_BLOCK_TEMPLATE::response& res,
+    epee::json_rpc::error& error_resp, const connection_context *ctx)
+  {
+    RPC_TRACKER(crylo_proxy_get_block_template);
+    std::string installation;
+    if (!m_proxy_sessions.validate(req.session_id, unix_seconds(), installation))
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.message = "Unknown or expired proxy session";
+      return false;
+    }
+    COMMAND_RPC_GETBLOCKTEMPLATE::request template_req;
+    template_req.reserve_size = 0;
+    template_req.wallet_address = req.wallet_address;
+    template_req.prev_block = req.prev_block;
+    template_req.extra_nonce = req.extra_nonce;
+    COMMAND_RPC_GETBLOCKTEMPLATE::response template_res;
+    if (!on_getblocktemplate(template_req, template_res, error_resp, ctx)) return false;
+
+    blobdata template_blob;
+    block template_block;
+    crypto::hash template_hash;
+    if (!string_tools::parse_hexstr_to_binbuff(template_res.blocktemplate_blob, template_blob) ||
+        !parse_and_validate_block_from_blob(template_blob, template_block, template_hash) ||
+        !proxy_template_id(template_block, res.template_id))
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_INTERNAL_ERROR;
+      error_resp.message = "Unable to bind proxy block template";
+      return false;
+    }
+    const auto budget = m_proxy_work_budgets.issue(installation, res.template_id,
+      monotonic_milliseconds(), proxy_work_budget_manager::max_window_ms);
+    if (!budget.issued)
+    {
+      res.retry_after_ms = budget.retry_after_ms;
+      error_resp.code = CORE_RPC_ERROR_CODE_CORE_BUSY;
+      error_resp.message = "Proxy work budget temporarily exhausted";
+      return false;
+    }
+    res.block_template = template_res;
+    res.budget_id = budget.budget_id;
+    res.nonce_start = budget.nonce_start;
+    res.nonce_count = budget.nonce_count;
+    res.expires_at_ms = budget.expires_at_ms;
+    res.retry_after_ms = 0;
+    res.status = CORE_RPC_STATUS_OK;
+    return true;
+  }
+
+  bool core_rpc_server::on_proxy_submit_block(const COMMAND_RPC_PROXY_SUBMIT_BLOCK::request& req,
+    COMMAND_RPC_PROXY_SUBMIT_BLOCK::response& res, epee::json_rpc::error& error_resp,
+    const connection_context *ctx)
+  {
+    RPC_TRACKER(crylo_proxy_submit_block);
+    std::string installation;
+    if (!m_proxy_sessions.validate(req.session_id, unix_seconds(), installation))
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.message = "Unknown or expired proxy session";
+      return false;
+    }
+    blobdata blockblob;
+    block submitted;
+    crypto::hash ignored;
+    if (!string_tools::parse_hexstr_to_binbuff(req.block_blob, blockblob) ||
+        !parse_and_validate_block_from_blob(blockblob, submitted, ignored))
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_BLOCKBLOB;
+      error_resp.message = "Wrong block blob";
+      return false;
+    }
+    std::string submitted_template_id;
+    if (!proxy_template_id(submitted, submitted_template_id) ||
+        submitted_template_id != req.template_id ||
+        !m_proxy_work_budgets.consume(req.budget_id, installation, req.template_id,
+          submitted.nonce, monotonic_milliseconds()))
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      error_resp.message = "Invalid, expired, or already-used proxy work budget";
+      return false;
+    }
+    COMMAND_RPC_SUBMITBLOCK::request submit_req{req.block_blob};
+    COMMAND_RPC_SUBMITBLOCK::response submit_res;
+    if (!on_submitblock(submit_req, submit_res, error_resp, ctx)) return false;
+    res.block_id = submit_res.block_id;
+    res.status = submit_res.status;
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------

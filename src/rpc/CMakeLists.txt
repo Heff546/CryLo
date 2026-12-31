@@ -37,6 +37,9 @@ set(rpc_sources
   bootstrap_daemon.cpp
   bootstrap_node_selector.cpp
   core_rpc_server.cpp
+  proxy_authorization.cpp
+  proxy_session.cpp
+  proxy_work_budget.cpp
   rpc_payment.cpp
   rpc_version_str.cpp
   instanciations.cpp)
@@ -69,6 +72,9 @@ set(daemon_rpc_server_headers)
 set(rpc_private_headers
   bootstrap_daemon.h
   core_rpc_server.h
+  proxy_authorization.h
+  proxy_session.h
+  proxy_work_budget.h
   rpc_payment.h
   core_rpc_server_commands_defs.h
   core_rpc_server_error_codes.h)

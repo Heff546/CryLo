@@ -43,6 +43,8 @@
 #include "p2p/net_node.h"
 #include "cryptonote_protocol/cryptonote_protocol_handler.h"
 #include "rpc_payment.h"
+#include "proxy_session.h"
+#include "proxy_work_budget.h"
 
 #undef MONERO_DEFAULT_LOG_CATEGORY
 #define MONERO_DEFAULT_LOG_CATEGORY "daemon.rpc"
@@ -147,6 +149,10 @@ namespace cryptonote
         MAP_JON_RPC_WE("on_getblockhash",        on_getblockhash,               COMMAND_RPC_GETBLOCKHASH)
         MAP_JON_RPC_WE("get_block_template",     on_getblocktemplate,           COMMAND_RPC_GETBLOCKTEMPLATE)
         MAP_JON_RPC_WE("getblocktemplate",       on_getblocktemplate,           COMMAND_RPC_GETBLOCKTEMPLATE)
+        MAP_JON_RPC_WE("crylo_proxy_challenge",  on_proxy_challenge,            COMMAND_RPC_PROXY_CHALLENGE)
+        MAP_JON_RPC_WE("crylo_proxy_open_session", on_proxy_open_session,       COMMAND_RPC_PROXY_OPEN_SESSION)
+        MAP_JON_RPC_WE("crylo_proxy_get_block_template", on_proxy_get_block_template, COMMAND_RPC_PROXY_GET_BLOCK_TEMPLATE)
+        MAP_JON_RPC_WE("crylo_proxy_submit_block", on_proxy_submit_block,       COMMAND_RPC_PROXY_SUBMIT_BLOCK)
         MAP_JON_RPC_WE("get_miner_data",         on_getminerdata,               COMMAND_RPC_GETMINERDATA)
         MAP_JON_RPC_WE_IF("calc_pow",            on_calcpow,                    COMMAND_RPC_CALCPOW, !m_restricted)
         MAP_JON_RPC_WE("add_aux_pow",            on_add_aux_pow,                COMMAND_RPC_ADD_AUX_POW)
@@ -230,6 +236,10 @@ namespace cryptonote
     bool on_getblockcount(const COMMAND_RPC_GETBLOCKCOUNT::request& req, COMMAND_RPC_GETBLOCKCOUNT::response& res, const connection_context *ctx = NULL);
     bool on_getblockhash(const COMMAND_RPC_GETBLOCKHASH::request& req, COMMAND_RPC_GETBLOCKHASH::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx = NULL);
     bool on_getblocktemplate(const COMMAND_RPC_GETBLOCKTEMPLATE::request& req, COMMAND_RPC_GETBLOCKTEMPLATE::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx = NULL);
+    bool on_proxy_challenge(const COMMAND_RPC_PROXY_CHALLENGE::request&, COMMAND_RPC_PROXY_CHALLENGE::response&, epee::json_rpc::error&, const connection_context *ctx = NULL);
+    bool on_proxy_open_session(const COMMAND_RPC_PROXY_OPEN_SESSION::request&, COMMAND_RPC_PROXY_OPEN_SESSION::response&, epee::json_rpc::error&, const connection_context *ctx = NULL);
+    bool on_proxy_get_block_template(const COMMAND_RPC_PROXY_GET_BLOCK_TEMPLATE::request&, COMMAND_RPC_PROXY_GET_BLOCK_TEMPLATE::response&, epee::json_rpc::error&, const connection_context *ctx = NULL);
+    bool on_proxy_submit_block(const COMMAND_RPC_PROXY_SUBMIT_BLOCK::request&, COMMAND_RPC_PROXY_SUBMIT_BLOCK::response&, epee::json_rpc::error&, const connection_context *ctx = NULL);
     bool on_getminerdata(const COMMAND_RPC_GETMINERDATA::request& req, COMMAND_RPC_GETMINERDATA::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx = NULL);
     bool on_calcpow(const COMMAND_RPC_CALCPOW::request& req, COMMAND_RPC_CALCPOW::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx = NULL);
     bool on_add_aux_pow(const COMMAND_RPC_ADD_AUX_POW::request& req, COMMAND_RPC_ADD_AUX_POW::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx = NULL);
@@ -266,7 +276,9 @@ namespace cryptonote
     bool on_rpc_access_account(const COMMAND_RPC_ACCESS_ACCOUNT::request& req, COMMAND_RPC_ACCESS_ACCOUNT::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx = NULL);
     //-----------------------
 
-private:
+  private:
+    proxy_session_manager m_proxy_sessions;
+    proxy_work_budget_manager m_proxy_work_budgets;
     bool check_core_busy();
     bool check_core_ready();
     bool add_host_fail(const connection_context *ctx, unsigned int score = 1);

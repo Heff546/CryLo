@@ -88,7 +88,7 @@ namespace cryptonote
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define CORE_RPC_VERSION_MAJOR 3
-#define CORE_RPC_VERSION_MINOR 15
+#define CORE_RPC_VERSION_MINOR 16
 #define MAKE_CORE_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define CORE_RPC_VERSION MAKE_CORE_RPC_VERSION(CORE_RPC_VERSION_MAJOR, CORE_RPC_VERSION_MINOR)
 
@@ -995,6 +995,136 @@ namespace cryptonote
         KV_SERIALIZE(seed_hash)
         KV_SERIALIZE(next_seed_hash)
         KV_SERIALIZE(vote)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_PROXY_CHALLENGE
+  {
+    struct request_t: public rpc_request_base
+    {
+      std::string installation_public_key;
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_PARENT(rpc_request_base)
+        KV_SERIALIZE(installation_public_key)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+    struct response_t: public rpc_response_base
+    {
+      std::string challenge_id;
+      std::string challenge;
+      std::string challenge_sha256;
+      std::uint64_t issued_at;
+      std::uint64_t expires_at;
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_PARENT(rpc_response_base)
+        KV_SERIALIZE(challenge_id)
+        KV_SERIALIZE(challenge)
+        KV_SERIALIZE(challenge_sha256)
+        KV_SERIALIZE(issued_at)
+        KV_SERIALIZE(expires_at)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_PROXY_OPEN_SESSION
+  {
+    struct request_t: public rpc_request_base
+    {
+      std::string challenge_id;
+      std::string lease;
+      std::string lease_signature;
+      std::string installation_signature;
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_PARENT(rpc_request_base)
+        KV_SERIALIZE(challenge_id)
+        KV_SERIALIZE(lease)
+        KV_SERIALIZE(lease_signature)
+        KV_SERIALIZE(installation_signature)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+    struct response_t: public rpc_response_base
+    {
+      std::string session_id;
+      std::uint64_t expires_at;
+      std::uint64_t max_hashrate_hs;
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_PARENT(rpc_response_base)
+        KV_SERIALIZE(session_id)
+        KV_SERIALIZE(expires_at)
+        KV_SERIALIZE(max_hashrate_hs)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_PROXY_GET_BLOCK_TEMPLATE
+  {
+    struct request_t: public rpc_request_base
+    {
+      std::string session_id;
+      std::string wallet_address;
+      std::string prev_block;
+      std::string extra_nonce;
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_PARENT(rpc_request_base)
+        KV_SERIALIZE(session_id)
+        KV_SERIALIZE(wallet_address)
+        KV_SERIALIZE(prev_block)
+        KV_SERIALIZE(extra_nonce)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+    struct response_t: public rpc_response_base
+    {
+      COMMAND_RPC_GETBLOCKTEMPLATE::response_t block_template;
+      std::string template_id;
+      std::uint64_t budget_id;
+      std::uint32_t nonce_start;
+      std::uint32_t nonce_count;
+      std::uint64_t expires_at_ms;
+      std::uint64_t retry_after_ms;
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_PARENT(rpc_response_base)
+        KV_SERIALIZE(block_template)
+        KV_SERIALIZE(template_id)
+        KV_SERIALIZE(budget_id)
+        KV_SERIALIZE(nonce_start)
+        KV_SERIALIZE(nonce_count)
+        KV_SERIALIZE(expires_at_ms)
+        KV_SERIALIZE(retry_after_ms)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_PROXY_SUBMIT_BLOCK
+  {
+    struct request_t: public rpc_request_base
+    {
+      std::string session_id;
+      std::uint64_t budget_id;
+      std::string template_id;
+      std::string block_blob;
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_PARENT(rpc_request_base)
+        KV_SERIALIZE(session_id)
+        KV_SERIALIZE(budget_id)
+        KV_SERIALIZE(template_id)
+        KV_SERIALIZE(block_blob)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+    struct response_t: public rpc_response_base
+    {
+      std::string block_id;
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_PARENT(rpc_response_base)
+        KV_SERIALIZE(block_id)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;

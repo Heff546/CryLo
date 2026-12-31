@@ -76,6 +76,9 @@ set(unit_tests_sources
   output_distribution.cpp
   parse_amount.cpp
   pruning.cpp
+  proxy_authorization.cpp
+  proxy_session.cpp
+  proxy_work_budget.cpp
   random.cpp
   rolling_median.cpp
   scaling_2021.cpp
