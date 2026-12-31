@@ -2,6 +2,7 @@ name: CryLo Testnet.43 unified four-platform unsigned candidate builds
 
 # A single source revision across Windows x64, Linux x64/ARM64,
 # macOS Intel. No keys, no tags, no signing, no release.
+# Rebuild from the patched ws 8.23.4 lockfiles; keep npm audit blocking.
 on:
   push:
     branches:
