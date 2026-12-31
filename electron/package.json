@@ -93,6 +93,11 @@
       "icon": "assets/icon.ico",
       "extraResources": [
         {
+          "from": "../build/proxy-runtime/win",
+          "to": "proxy",
+          "filter": ["CryLo-proxy", "CryLo-proxy.exe", "libcrypto-3-x64.dll", "libssl-3-x64.dll", "uv.dll"]
+        },
+        {
           "from": "../build/electron-runtime/win",
           "to": "bin/win",
           "filter": [
@@ -124,6 +129,11 @@
       "category": "Finance",
       "extraResources": [
         {
+          "from": "../build/proxy-runtime/linux",
+          "to": "proxy",
+          "filter": ["CryLo-proxy", "CryLo-proxy.exe", "libcrypto-3-x64.dll", "libssl-3-x64.dll", "uv.dll"]
+        },
+        {
           "from": "bin/linux",
           "to": "bin/linux",
           "filter": [
@@ -142,6 +152,11 @@
       "category": "public.app-category.finance",
       "icon": "assets/icon.png",
       "extraResources": [
+        {
+          "from": "../build/proxy-runtime/mac",
+          "to": "proxy",
+          "filter": ["CryLo-proxy", "CryLo-proxy.exe", "libcrypto-3-x64.dll", "libssl-3-x64.dll", "uv.dll"]
+        },
         {
           "from": "bin/mac",
           "to": "bin/mac",
@@ -205,3 +220,4 @@
     "ws": "8.23.0"
   }
 }
+

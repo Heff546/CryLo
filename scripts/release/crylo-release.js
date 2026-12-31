@@ -2126,6 +2126,7 @@ function createWindowsReleaseBundle(
       path.join(staging, canonicalInstaller)
     );
 
+    const proxyEntries = appendOfficialProxy(target, releaseTag, staging);
     const isolatedPath = isolatedWindowsPath(staging);
 
     for (const file of nativeFiles) {
@@ -2232,7 +2233,8 @@ function createWindowsReleaseBundle(
       ...runtimeManifest.runtime.map((runtime) => runtime.file),
       WINDOWS_BUILD_RUNTIME_MANIFEST,
       'BINARY-MANIFEST.txt',
-      canonicalInstaller
+      canonicalInstaller,
+      ...proxyEntries
     ].sort();
 
     console.log();
@@ -2259,6 +2261,22 @@ function createWindowsReleaseBundle(
       }
     );
   }
+}
+
+// The existing staged proxy is built on the separately validated proxy CI.
+function appendOfficialProxy(target, releaseTag, staging) {
+  const proxy = require('./proxy-release');
+  const sequence = Number((/testnet\.([0-9]+)$/.exec(releaseTag) || [])[1]);
+  if (!proxy.required(releaseNetwork, sequence, target.platform, target.arch)) return [];
+  const directory = path.join(root, 'build', 'proxy-runtime', target.platform);
+  proxy.verifyExecutable(directory, target.platform, target.platform === 'win'
+    ? { ...process.env, PATH: isolatedWindowsPath(directory) } : process.env);
+  return proxy.members(target.platform).map(([entry, name]) => {
+    const destination = path.join(staging, entry);
+    fs.copyFileSync(path.join(directory, name), destination, fs.constants.COPYFILE_EXCL);
+    if (target.platform === 'linux') fs.chmodSync(destination, 0o755);
+    return entry;
+  });
 }
 
 function createLinuxReleaseBundle(
@@ -2364,7 +2382,8 @@ function createLinuxReleaseBundle(
       target.daemon,
       target.walletCli,
       target.walletRpc,
-      canonicalAppImage
+      canonicalAppImage,
+      ...appendOfficialProxy(target, releaseTag, staging)
     ].sort();
 
     run(

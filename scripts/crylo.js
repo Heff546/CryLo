@@ -49,6 +49,7 @@ const {
 const {
   stageVerifiedMacPackage
 } = require('./release/macos-unsigned-update-stage');
+const proxyRelease = require('./release/proxy-release');
 
 function fail(message) {
   console.error(`ERROR: ${message}`);
@@ -1643,7 +1644,9 @@ function installAuthorizedLinuxBundle(
       native.daemon,
       native.walletCli,
       native.walletRpc,
-      appImageName
+      appImageName,
+      ...(proxyRelease.required(network.mode, authorization.releaseSequence, 'linux', process.arch)
+        ? proxyRelease.members('linux').map(([entry]) => entry) : [])
     ].sort();
 
     const listing = spawnSync(
@@ -1810,6 +1813,16 @@ function installAuthorizedLinuxBundle(
         )
       }
     ];
+
+    const includeProxy = proxyRelease.required(network.mode, authorization.releaseSequence, 'linux', process.arch);
+    if (includeProxy) {
+      const proxyDirectory = path.join(native.directory, 'proxy');
+      fs.mkdirSync(proxyDirectory, { recursive: true });
+      const proxyBinary = path.join(extractionDirectory, 'CryLo-proxy');
+      fs.chmodSync(proxyBinary, 0o755);
+      proxyRelease.verifyExecutable(extractionDirectory, 'linux');
+      installations.push(...proxyRelease.installations('linux', extractionDirectory, proxyDirectory));
+    }
 
     const transactionId =
       `${process.pid}-${Date.now()}`;
@@ -2353,7 +2366,9 @@ function installAuthorizedWindowsBundle(
       ),
       WINDOWS_BUILD_RUNTIME_MANIFEST,
       'BINARY-MANIFEST.txt',
-      installerName
+      installerName,
+      ...(proxyRelease.required(network.mode, authorization.releaseSequence, 'win', 'x64')
+        ? proxyRelease.members('win').map(([entry]) => entry) : [])
     ].sort();
 
     const sortedEntries = [...entries].sort();
@@ -2496,6 +2511,22 @@ function installAuthorizedWindowsBundle(
         destination: canonicalInstaller
       }
     ];
+
+    const includeProxy = proxyRelease.required(network.mode, authorization.releaseSequence, 'win', 'x64');
+    const proxyDirectory = path.join(native.directory, 'proxy');
+    if (includeProxy) {
+      // Test the proxy in its own DLL directory, before changing any installation.
+      const preflightDirectory = path.join(release.temporaryRoot, 'proxy-preflight');
+      fs.mkdirSync(preflightDirectory);
+      for (const item of proxyRelease.installations('win', extractionDirectory, preflightDirectory)) {
+        fs.copyFileSync(item.source, item.destination);
+      }
+      proxyRelease.verifyExecutable(preflightDirectory, 'win', {
+        ...process.env, PATH: isolatedWindowsPath(preflightDirectory)
+      });
+      fs.mkdirSync(proxyDirectory, { recursive: true });
+      installations.push(...proxyRelease.installations('win', extractionDirectory, proxyDirectory));
+    }
 
     const transactionId =
       `${process.pid}-${Date.now()}`;
@@ -2726,6 +2757,12 @@ function installAuthorizedWindowsBundle(
             `${rootEntry.file}.`
           );
         }
+      }
+
+      if (includeProxy) {
+        proxyRelease.verifyExecutable(proxyDirectory, 'win', {
+          ...process.env, PATH: isolatedWindowsPath(proxyDirectory)
+        });
       }
 
       const installer = spawnSync(
@@ -3987,6 +4024,13 @@ function ensureLinuxRuntimeDependencies() {
     'git',
     'tar'
   ];
+  // The proxy links against the distribution's OpenSSL 3 and libuv.
+  for (const alternatives of [['libssl3t64', 'libssl3'], ['libuv1t64', 'libuv1']]) {
+    if (alternatives.some(installedDebianPackage)) continue;
+    const available = alternatives.find(name => probe('apt-cache', ['show', name]).ok);
+    if (!available) fail('CryLo Proxy runtime is unavailable: ' + alternatives.join(' or '));
+    requiredPackages.push(available);
+  }
 
   let missingPackages = requiredPackages.filter(
     (packageName) => !installedDebianPackage(packageName)
@@ -5310,6 +5354,24 @@ function status() {
   }
 }
 
+function startProxy(args) {
+  const native = expectedNativeBin();
+  if (!native || (process.platform === 'darwin' && process.arch !== 'x64')) {
+    fail('CryLo Proxy is not available for this platform.');
+  }
+  const directory = process.platform === 'darwin'
+    ? '/Applications/CryLo Wallet.app/Contents/Resources/proxy'
+    : path.join(native.directory, 'proxy');
+  const binary = path.join(directory, process.platform === 'win32' ? 'CryLo-proxy.exe' : 'CryLo-proxy');
+  if (!fs.existsSync(binary)) fail('CryLo Proxy is not installed. Run crylo update.');
+  // Forward the existing proxy's arguments unchanged; no wallet secret is read.
+  const result = spawnSync(binary, args, {
+    cwd: process.cwd(), env: process.env, stdio: 'inherit', shell: false
+  });
+  if (result.error) fail('Unable to start CryLo Proxy: ' + result.error.message);
+  process.exitCode = result.status ?? 1;
+}
+
 function help() {
   console.log(`
 CryLo
@@ -5318,6 +5380,7 @@ Usage:
   crylo install       Install CryLo
   crylo update        Update CryLo
   crylo start         Start CryLo in the background
+  crylo proxy         Run the installed CryLo Proxy (pass proxy options)
   crylo stop          Stop background CryLo
   crylo status        Show CryLo status
   crylo desktop       Install Wallet and Daemon desktop icons
@@ -5373,6 +5436,10 @@ switch (command) {
     start();
     break;
 
+  case 'proxy':
+    startProxy(args.slice(1));
+    break;
+
   case 'stop':
     stop();
     break;
@@ -5380,4 +5447,5 @@ switch (command) {
   default:
     fail(`Unknown CryLo command: ${command}`);
 }
+
 
