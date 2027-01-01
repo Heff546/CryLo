@@ -510,7 +510,7 @@ function downloadCurlExecutable() {
   return executable;
 }
 
-function httpsDownload(url, output) {
+function httpsDownload(url, output, { releaseArtifact = false } = {}) {
   let parsed;
 
   try {
@@ -532,7 +532,7 @@ function httpsDownload(url, output) {
     downloadCurlExecutable(),
     [
       '--fail',
-      '--silent',
+      ...(releaseArtifact ? ['--progress-bar'] : ['--silent']),
       '--show-error',
       '--location',
       '--proto', '=https',
@@ -540,7 +540,13 @@ function httpsDownload(url, output) {
       '--max-redirs', '5',
       '--tlsv1.2',
       '--connect-timeout', '15',
-      '--max-time', '120',
+      // Signed native bundles can be hundreds of MiB. Keep metadata requests
+      // short, but allow slow connections and transient failures for artifacts.
+      '--max-time', releaseArtifact ? '3600' : '120',
+      ...(releaseArtifact ? [
+        '--retry', '2', '--retry-delay', '2', '--retry-max-time', '3600',
+        '--speed-limit', '1024', '--speed-time', '120'
+      ] : []),
       '--output', output,
       url
     ],
@@ -548,6 +554,7 @@ function httpsDownload(url, output) {
       cwd: root,
       env: process.env,
       encoding: 'utf8',
+      ...(releaseArtifact ? { stdio: ['ignore', 'ignore', 'inherit'] } : {}),
       shell: false
     }
   );
@@ -1238,7 +1245,8 @@ function authenticateSignedRelease(
     try {
       httpsDownload(
         selected.remoteArtifact.browser_download_url,
-        artifactPath
+        artifactPath,
+        { releaseArtifact: true }
       );
     } catch (error) {
       fail(
@@ -1555,7 +1563,8 @@ function downloadAuthorizedReleaseBundle(
 
     httpsDownload(
       remoteBundle.browser_download_url,
-      bundlePath
+      bundlePath,
+      { releaseArtifact: true }
     );
 
     const verification = spawnSync(
