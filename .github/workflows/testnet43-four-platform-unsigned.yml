@@ -783,6 +783,8 @@ jobs:
           executable="$(find . -type f -name unit_tests.exe -print -quit)"
           test -n "$executable" || { echo 'ERROR: wallet unit test executable absent'; exit 1; }
           test_listing="$("$executable" --gtest_list_tests)"
+          grep -Fq 'proxy_authorization.' <<< "$test_listing"
+          grep -Fq 'proxy_work_budget.' <<< "$test_listing"
           grep -Fq 'account_tags_survive_store_and_reload' <<< "$test_listing"
           grep -Fq 'crylo_ringct_large_spend.' <<< "$test_listing"
           grep -Fq 'explicit_picker_window_bounds' <<< "$test_listing"
@@ -795,7 +797,7 @@ jobs:
             echo 'ERROR: historical wallet fixture appeared; reassess test selection'; exit 1;
           }
           echo 'NOTICE: 3 historical Monero wallet tests remain unvalidated (missing original .keys fixture).'
-          "$executable" --data-dir "$root/tests/data" --gtest_filter='wallet_storage.store_to_mem2file:wallet_storage.change_password_in_memory:wallet_storage.change_password_mem2file:wallet_storage.account_tags_survive_store_and_reload:wallet_storage.crylo_uri_roundtrip:wallet_storage.generated_*:crylo_ringct_large_spend.*'
+          "$executable" --data-dir "$root/tests/data" --gtest_filter='wallet_storage.store_to_mem2file:wallet_storage.change_password_in_memory:wallet_storage.change_password_mem2file:wallet_storage.account_tags_survive_store_and_reload:wallet_storage.crylo_uri_roundtrip:wallet_storage.generated_*:crylo_ringct_large_spend.*:proxy_authorization.*:proxy_work_budget.*'
           echo 'PASS: current CryLo wallet save/reopen, password and account-tag storage tests'
           SH
           tr -d '\r' < "$script" > "$script.unix"
@@ -882,6 +884,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   mac-x64:
+    # Preserve the previously validated Intel artifact when retrying Linux and Windows only.
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[linux-windows-only]') }}
     needs: verified-proxy-inputs
     name: "CryLo Testnet.43 exact source \u2014 mac-x64"
     runs-on: macos-15-intel
