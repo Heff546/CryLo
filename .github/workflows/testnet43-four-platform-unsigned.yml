@@ -1,4 +1,4 @@
-name: CryLo Testnet.43 unified four-platform unsigned candidate builds
+name: CryLo Testnet.44 unified four-platform unsigned candidate builds
 
 # A single source revision across Windows x64, Linux x64/ARM64,
 # macOS Intel. No keys, no tags, no signing, no release.
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: crylo-testnet43-four-${{ github.ref }}
+  group: crylo-testnet44-four-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -53,7 +53,7 @@ jobs:
       - name: Transfer verified inputs to the native build jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: testnet43-verified-proxy-inputs
+          name: testnet44-verified-proxy-inputs
           path: ${{ runner.temp }}/proxy-inputs/*.zip
           if-no-files-found: error
           retention-days: 7
@@ -94,6 +94,7 @@ jobs:
           node --check scripts/release/crylo-release.js
           node --check scripts/release/linux-native-update-preflight.js
           node --check scripts/crylo.js
+          node --test scripts/tests/release-download-timeout.test.js
           node --test security/tests/linux-native-update-preflight.test.js
           node --test scripts/tests/deploy-linux-native-services.test.js
           test -s contrib/depends/packages/boost.mk
@@ -163,7 +164,7 @@ jobs:
       - name: Download verified proxy candidate inputs
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: testnet43-verified-proxy-inputs
+          name: testnet44-verified-proxy-inputs
           path: ${{ runner.temp }}/proxy-inputs
       - name: Stage exact proxy binary and verify native execution
         shell: bash
@@ -247,7 +248,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --exit-code HEAD -- electron/main.js electron/preload.js electron/src electron/security node-operator/runtime/src node-operator/runtime/abis node-operator/runtime/package.json node-operator/runtime/package-lock.json node-operator/protocol/schemas node-operator/protocol/validation node-operator/protocol/package.json node-operator/protocol/package-lock.json
           art="$GITHUB_WORKSPACE/electron/dist"
-          payload="$RUNNER_TEMP/testnet43-payload"
+          payload="$RUNNER_TEMP/testnet44-payload"
           export AUDIT_NATIVE="$GITHUB_WORKSPACE/build/$TARGET/bin"
           for name in CryLo-daemon CryLo-wallet CryLo-wallet-rpc; do test -s "$AUDIT_NATIVE/$name"; done
           mkdir -p "$payload"
@@ -373,7 +374,7 @@ jobs:
       - name: Upload unsigned CI artifacts only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: crylo-testnet43-${{ matrix.name }}-unsigned-build
+          name: crylo-testnet44-${{ matrix.name }}-unsigned-build
           path: |
             build/linux-${{ matrix.arch }}/bin/CryLo-daemon
             build/linux-${{ matrix.arch }}/bin/CryLo-wallet
@@ -395,7 +396,7 @@ jobs:
           set-safe-directory: false
           submodules: recursive
           ref: ${{ github.sha }}
-      - name: Verify the exact Testnet.43 candidate revision
+      - name: Verify the exact Testnet.44 candidate revision
         shell: bash
         run: |
           set -euo pipefail
@@ -405,6 +406,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.21.0
+      - name: Verify signed download timeout regression
+        shell: bash
+        run: |
+          node --check scripts/crylo.js
+          node --test scripts/tests/release-download-timeout.test.js
       - name: Install locked test dependencies
         shell: bash
         run: |
@@ -676,7 +682,7 @@ jobs:
       - name: Download verified proxy candidate inputs
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: testnet43-verified-proxy-inputs
+          name: testnet44-verified-proxy-inputs
           path: ${{ runner.temp }}/proxy-inputs
       - name: Stage exact proxy binary and verify native execution
         shell: bash
@@ -747,7 +753,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: crylo-testnet43-windows-x64-UNVERIFIED-diagnostic
+          name: crylo-testnet44-windows-x64-UNVERIFIED-diagnostic
           path: |
             build/win-x64/bin/CryLo-daemon.exe
             build/win-x64/bin/CryLo-wallet.exe
@@ -870,7 +876,7 @@ jobs:
       - name: Retain unsigned Windows candidate only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: crylo-testnet43-windows-x64-unsigned-native-candidate
+          name: crylo-testnet44-windows-x64-unsigned-native-candidate
           path: |
             build/win-x64/bin/CryLo-daemon.exe
             build/win-x64/bin/CryLo-wallet.exe
@@ -887,11 +893,11 @@ jobs:
     # Preserve the previously validated Intel artifact when retrying Linux and Windows only.
     if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[linux-windows-only]') }}
     needs: verified-proxy-inputs
-    name: "CryLo Testnet.43 exact source \u2014 mac-x64"
+    name: "CryLo Testnet.44 exact source \u2014 mac-x64"
     runs-on: macos-15-intel
     timeout-minutes: 240
     steps:
-    - name: Checkout exact CryLo Testnet.43 source
+    - name: Checkout exact CryLo Testnet.44 source
       uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
       with:
         persist-credentials: false
@@ -958,7 +964,7 @@ jobs:
     - name: Download verified proxy candidate inputs
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
       with:
-        name: testnet43-verified-proxy-inputs
+        name: testnet44-verified-proxy-inputs
         path: ${{ runner.temp }}/proxy-inputs
     - name: Stage exact proxy binary and verify native execution
       shell: bash
@@ -1330,7 +1336,7 @@ jobs:
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
         git diff --exit-code HEAD -- electron/main.js electron/preload.js electron/src electron/security node-operator/runtime/src node-operator/runtime/abis node-operator/runtime/package.json node-operator/runtime/package-lock.json node-operator/protocol/schemas node-operator/protocol/validation node-operator/protocol/package.json node-operator/protocol/package-lock.json
         art="$GITHUB_WORKSPACE/electron/dist"
-        payload="$RUNNER_TEMP/testnet43-payload"
+        payload="$RUNNER_TEMP/testnet44-payload"
         export AUDIT_NATIVE="$GITHUB_WORKSPACE/build/$TARGET/bin"
         for name in CryLo-daemon CryLo-wallet CryLo-wallet-rpc; do test -s "$AUDIT_NATIVE/$name"; done
         mkdir -p "$payload"
@@ -1454,7 +1460,7 @@ jobs:
     - name: Retain exact-baseline native binaries, PKG and provenance
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: crylo-testnet43-mac-x64-UNSIGNED
+        name: crylo-testnet44-mac-x64-UNSIGNED
         path: |-
           build/mac-x64/bin/CryLo-daemon
           build/mac-x64/bin/CryLo-wallet
