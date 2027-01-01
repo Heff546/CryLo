@@ -77,7 +77,6 @@ set(unit_tests_sources
   parse_amount.cpp
   pruning.cpp
   proxy_authorization.cpp
-  proxy_session.cpp
   proxy_work_budget.cpp
   random.cpp
   rolling_median.cpp

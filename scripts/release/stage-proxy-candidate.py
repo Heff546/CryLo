@@ -9,12 +9,13 @@ import zipfile
 
 ORIGINAL = "17231a3e9cd8901fc090c1bbc3822045a5ab9cd7"
 MAC = "4ea5085b37a32ff435fbddd07ef6762d5512195b"
+LINUX_COMPAT = "aec583b1a9a932389f9257d729b489cf2b611459"
 PINS = {
-    "linux-x64": (18297424348, "155548fa9814c439385591f3ff781f0cd117c5de838d5bb2ddd514678ef7e44c", ORIGINAL, {
-        "crylo-proxy-linux-x64": ("CryLo-proxy", "734bbb894d94d3f9c7b1d130bd5733d2079632b59f0cd9384eda214f6263ac1b"),
+    "linux-x64": (18302004773, "279f48ff6dbd74c05dde25550ec4ad25ae5bb99dc35395e10e7e59735eb590ae", LINUX_COMPAT, {
+        "crylo-proxy-linux-x64": ("CryLo-proxy", "18cf7007ee2a3698b912c629c0a6e4354fc6615535e856224d29e3c2e8fd6ff2"),
     }, {"GLIBC.txt", "RUNTIME-LIBRARIES.txt"}),
-    "linux-arm64": (18298081960, "f73a9f8099482d7bb0ad8391aa460139de265c034b72c57ec046aa3db3b4a6f0", ORIGINAL, {
-        "crylo-proxy-linux-arm64": ("CryLo-proxy", "d341d5e3d04b587c2071315e7aad0b8a5e17feaf152d79fcf15b032e0afe05b5"),
+    "linux-arm64": (18302082352, "de61d1c2ea664c033833a5ea2caaaff89d1af3b4dce4f2f03203dd448356f496", LINUX_COMPAT, {
+        "crylo-proxy-linux-arm64": ("CryLo-proxy", "0ae85304f8fac557f29c00af20d9dc174d0735dc254125454a6f9f06d28e61f5"),
     }, {"GLIBC.txt", "RUNTIME-LIBRARIES.txt"}),
     "windows-x64": (18298926565, "95a421328d9e927f5fab034cd15b1c99aa2f2dbcbd0ddbeed844544e714bd342", ORIGINAL, {
         "crylo-proxy-windows-x64.exe": ("CryLo-proxy.exe", "7f543781b09993dcc28d0b08f4ffeff958c5e7b3a7b4b094bf9d0eaa851737f0"),
