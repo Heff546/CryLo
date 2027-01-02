@@ -9,13 +9,20 @@ const hex=(s,n)=>typeof s==="string"&&s.length===n&&/^[0-9a-f]+$/i.test(s);
 const ident=s=>typeof s==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(s);
 const localIp=s=>net.isIPv4(s)&&(/^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(s)||s==="127.0.0.1");
 const port=n=>Number.isInteger(n)&&n>=1024&&n<=65535;
-const fields=["blob","job_id","target","algo","height","seed_hash"];
+const fields=["blob","job_id","target","algo","height","seed_hash","nonce_start","nonce_count"];
+const uint32=n=>Number.isInteger(n)&&n>=0&&n<=0xffffffff;
+const readNonce=n=>Buffer.from(n,"hex").readUInt32LE();
+export function nonceInJob(job,nonce){
+  return hex(nonce,8)&&((readNonce(nonce)-job.nonce_start)>>>0)<job.nonce_count;
+}
 export function sanitizeMiningJob(job){
-  need(job&&Object.keys(job).every(k=>fields.includes(k)),"unsupported job fields");
+  need(exact(job,fields),"unsupported or missing job fields");
   need(job.algo==="rx/wow"&&hex(job.seed_hash,64)&&ident(job.job_id),"unsupported mining algorithm or seed");
   need(typeof job.blob==="string"&&job.blob.length>=86&&job.blob.length<=4096&&job.blob.length%2===0&&/^[a-f0-9]+$/i.test(job.blob),"invalid hashing blob");
   need((hex(job.target,8)||hex(job.target,16))&&!/^0+$/.test(job.target),"invalid target");
   need(Number.isSafeInteger(job.height)&&job.height>=0,"invalid height");
+  need(uint32(job.nonce_start)&&Number.isInteger(job.nonce_count)&&job.nonce_count>0&&job.nonce_count<=1200000,"invalid assigned nonce range");
+  need(readNonce(job.blob.slice(78,86))===job.nonce_start,"assigned nonce does not match hashing blob");
   return Object.fromEntries(fields.map(k=>[k,job[k]]));
 }
 export function readLocalProxyConfig(path){
@@ -64,7 +71,7 @@ export async function openMobileMiningGate({bindIp,bindPort,tlsOptions,proxyPort
     let closed=false;
     const c={get deviceId(){return deviceId},close};
     connections.add(c);
-    const timer=setTimeout(close,10000);
+    let timer=setTimeout(close,10000);
     const watchdog=setInterval(()=>{if(stage==="mining"&&Date.now()-lastJobAt>120000)close()},5000);
     function close(){
       if(closed)return;closed=true;
@@ -100,17 +107,19 @@ export async function openMobileMiningGate({bindIp,bindPort,tlsOptions,proxyPort
         need(exact(m,["type","signature"])&&m.type==="auth"&&sessions.authenticate(deviceId,m.signature));
         need(!active.has(deviceId),"device already connected");active.set(deviceId,c);
         alive();stage="upstream";
+        // A new worker may have to wait for the next daemon-issued work range.
+        clearTimeout(timer);timer=setTimeout(close,45000);
         upstream=net.createConnection({host:"127.0.0.1",port:proxyPort});
         upstream.on("error",close);upstream.on("close",close);
         upstream.on("connect",()=>{
-          try{alive();send(upstream,{id:1,jsonrpc:"2.0",method:"login",params:{login:payoutAddress,pass:proxyPassword,agent:"CryLo-Proxy-Mobile/0.2",algo:["rx/wow"]}})}catch{close()}
+          try{alive();send(upstream,{id:1,jsonrpc:"2.0",method:"login",params:{login:payoutAddress,pass:proxyPassword,agent:"CryLo-Proxy-Mobile/0.3",algo:["rx/wow"]}})}catch{close()}
         });
         onLines(upstream,upstreamMessage,close);return;
       }
       alive();need(stage==="mining"&&currentJob);
       need(exact(m,["type","jobId","nonce","result"])&&m.type==="submit"&&ident(m.jobId)&&hex(m.nonce,8)&&hex(m.result,64)&&pending.size<32);
       if(m.jobId!==currentJob.job_id){send(client,{type:"result",accepted:false});return;}
-      need(m.nonce.slice(6).toLowerCase()===currentJob.blob.slice(84,86).toLowerCase(),"incorrect assigned nonce byte");
+      if(!nonceInJob(currentJob,m.nonce)){send(client,{type:"result",accepted:false});return;}
       const id=nextId++;pending.add(id);
       send(upstream,{id,jsonrpc:"2.0",method:"submit",params:{id:sessionId,job_id:m.jobId,nonce:m.nonce,result:m.result,algo:"rx/wow"}});
     },close);

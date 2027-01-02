@@ -19,7 +19,7 @@ const record=await enrollMiningDevice({request,proxyId,payoutAddress,approved:tr
     throw Error("Unexpected wallet RPC");
 }});
 sessions.admit(record);
-const job={blob:"00".repeat(42)+"ab"+"00".repeat(37),job_id:"fixture-job",target:"ffffffffffffffff",algo:"rx/wow",height:3949,seed_hash:"11".repeat(32)};
+const job={blob:"00".repeat(39)+"feffffff"+"00".repeat(37),job_id:"fixture-job",target:"ffffffffffffffff",algo:"rx/wow",height:3949,seed_hash:"11".repeat(32),nonce_start:0xfffffffe,nonce_count:4};
 let verified=false,gate;
 const proxy=net.createServer(s=>{
     let buffer="";
@@ -35,7 +35,7 @@ const proxy=net.createServer(s=>{
                 s.write(JSON.stringify({id:1,result:{id:"fixture-session",status:"OK",extensions:["nicehash"],job}})+"\n");
             }else if(m.method==="submit"){
                 console.log("FIXTURE: received native share");
-                if(m.params.job_id!==job.job_id||m.params.id!=="fixture-session"||!m.params.nonce.endsWith("ab"))throw Error("Invalid share routing or assigned byte");
+                if(m.params.job_id!==job.job_id||m.params.id!=="fixture-session"||!["feffffff","ffffffff","00000000","01000000"].includes(m.params.nonce))throw Error("Invalid share routing or assigned nonce range");
                 const blob=job.blob.slice(0,78)+m.params.nonce+job.blob.slice(86);
                 const actual=execFileSync(reference,[job.seed_hash,blob],{encoding:"utf8",timeout:30000}).trim();
                 if(actual!==m.params.result)throw Error("Android hash mismatch");

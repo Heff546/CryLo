@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.io.InputStream;
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class MinerInstrumentation extends Instrumentation {
     private Bundle arguments;
@@ -50,6 +51,21 @@ public final class MinerInstrumentation extends Instrumentation {
                 mustReject(challenge(pin,id,nonce,now+60_000),nonce,now,"binding");
                 mustReject(" "+challenge(pin,id,nonce,now+60_000),id,now,"canonical");
                 result.putString("challengeValidation","PASS");
+                // Exercise real Java nonce encoding including the uint32 wrap.
+                MiningJob range=new MiningJob(new JSONObject()
+                    .put("blob",String.join("",java.util.Collections.nCopies(39,"00"))+"feffffff"+String.join("",java.util.Collections.nCopies(37,"00")))
+                    .put("job_id","range-test").put("target","ffffffffffffffff")
+                    .put("algo","rx/wow").put("height",3949)
+                    .put("seed_hash",String.join("",java.util.Collections.nCopies(32,"11")))
+                    .put("nonce_start",4294967294L).put("nonce_count",4));
+                String[] expectedNonces={"feffffff","ffffffff","00000000","01000000"};
+                for(int i=0;i<expectedNonces.length;i++){
+                    if(!expectedNonces[i].equals(range.nonce(i)))throw new IllegalStateException("Wrong nonce encoding");
+                }
+                boolean outsideRejected=false;
+                try{range.nonce(4);}catch(IllegalArgumentException e){outsideRejected=true;}
+                if(!outsideRejected)throw new IllegalStateException("Unallocated nonce accepted");
+                result.putString("nonceRange","PASS");
                 AtomicReference<String> lastState=new AtomicReference<>("not-started");
                 CountDownLatch bad=new CountDownLatch(1);AtomicBoolean badAccepted=new AtomicBoolean();
                 String wrong=(pin.startsWith("0")?"1":"0")+pin.substring(1);

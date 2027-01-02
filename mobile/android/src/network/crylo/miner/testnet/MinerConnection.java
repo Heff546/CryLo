@@ -95,6 +95,7 @@ final class MinerConnection implements AutoCloseable {
             String sig=new JSONObject(DeviceIdentity.signLoginChallenge(challenge)).getString("signature");
             stage="auth";
             send(new JSONObject().put("type","auth").put("signature",sig));
+            s.setSoTimeout(45000); // May wait for the next proxy work allocation.
             JSONObject first=line(in);if(!"job".equals(first.getString("type"))||first.length()!=2)throw new IOException();
             stage="job-parse";
             job=new MiningJob(first.getJSONObject("job"));s.setSoTimeout(130000);
@@ -114,15 +115,15 @@ final class MinerConnection implements AutoCloseable {
         finally{close();}
     }
     private void mine(){
-        boolean acquired=false;long handle=0;String seed="";MiningJob previous=null;int nonce=0;long last=0;
+        boolean acquired=false;long handle=0;String seed="";MiningJob previous=null;long nonce=0,last=0;
         String stage="native-open";
         try{
             ENGINE.acquire();acquired=true;
             while(!closed){
                 MiningJob j=job;if(j==null)continue;
                 if(!seed.equals(j.seed)){if(handle!=0){PowEngine.close(handle);handle=0;}handle=PowEngine.open(j.seed);if(handle==0)throw new IOException();seed=j.seed;}
-                if(previous==null||!previous.id.equals(j.id)||!previous.blob.equals(j.blob)){nonce=0;}previous=j;
-                if(nonce>=0x1000000){Thread.sleep(100);continue;}
+                if(previous==null||!previous.id.equals(j.id)||!previous.blob.equals(j.blob)||previous.nonceStart!=j.nonceStart||previous.nonceCount!=j.nonceCount){nonce=0;}previous=j;
+                if(nonce>=j.nonceCount){Thread.sleep(100);continue;}
                 stage="native-hash";
                 String n=j.nonce(nonce++);String h=PowEngine.hash(handle,j.withNonce(n));
                 if(!h.matches("[a-f0-9]{64}"))throw new IOException();hashes.incrementAndGet();

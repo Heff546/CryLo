@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {sanitizeMiningJob,readLocalProxyConfig} from "./mining-gate.mjs";
+import {sanitizeMiningJob,readLocalProxyConfig,nonceInJob} from "./mining-gate.mjs";
 import {mkdtempSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-const job={blob:"00".repeat(80),job_id:"abc",target:"ffffffff",algo:"rx/wow",height:3949,seed_hash:"11".repeat(32)};
+const job={blob:"00".repeat(39)+"feffffff"+"00".repeat(37),job_id:"abc",target:"ffffffff",algo:"rx/wow",height:3949,seed_hash:"11".repeat(32),nonce_start:0xfffffffe,nonce_count:4};
 test("mobile receives only public RandomWOW job data",()=>{
   assert.deepEqual(sanitizeMiningJob(job),job);
   for(const field of ["sig_key","wallet_address","spendkey","viewkey","password","commitment"])
@@ -12,6 +12,14 @@ test("mobile receives only public RandomWOW job data",()=>{
   assert.throws(()=>sanitizeMiningJob({...job,algo:"rx/0"}));
   assert.throws(()=>sanitizeMiningJob({...job,target:"00000000"}));
   assert.throws(()=>sanitizeMiningJob({...job,seed_hash:"bad"}));
+});
+test("nonce range is mandatory, matches the blob, and handles uint32 wrap",()=>{
+  const {nonce_start,nonce_count,...legacy}=job;
+  assert.throws(()=>sanitizeMiningJob(legacy));
+  for(const invalid of [{nonce_start:-1},{nonce_start:5},{nonce_count:0},{nonce_count:1200001},{nonce_count:1.5}])
+    assert.throws(()=>sanitizeMiningJob({...job,...invalid}));
+  for(const nonce of ["feffffff","ffffffff","00000000","01000000"])assert.equal(nonceInJob(job,nonce),true);
+  for(const nonce of ["fdffffff","02000000","12345600","bad"])assert.equal(nonceInJob(job,nonce),false);
 });
 test("single host-local daemon payout is the only supported configuration",()=>{
   const dir=mkdtempSync(join(tmpdir(),"crylo-proxy-test-"));
@@ -84,9 +92,13 @@ test("TLS gate authenticates device, forwards shares, keeps payout host-only and
     const challenge=await next();assert.equal(challenge.type,"challenge");
     client.write(JSON.stringify({type:"auth",signature:sign("sha256",Buffer.from(challenge.challenge),device.privateKey).toString("base64")})+"\n");
     const actual=await next();assert.deepEqual(actual,{type:"job",job});
-    assert.equal(login.params.login,payout);assert.equal(login.params.pass,"host-only");assert.equal(login.params.agent,"CryLo-Proxy-Mobile/0.2");
-    client.write(JSON.stringify({type:"submit",jobId:job.job_id,nonce:"12345600",result:"11".repeat(32)})+"\n");
+    assert.equal(login.params.login,payout);assert.equal(login.params.pass,"host-only");assert.equal(login.params.agent,"CryLo-Proxy-Mobile/0.3");
+    client.write(JSON.stringify({type:"submit",jobId:job.job_id,nonce:"02000000",result:"11".repeat(32)})+"\n");
+    assert.deepEqual(await next(),{type:"result",accepted:false});
+    assert.equal(submission,undefined);
+    client.write(JSON.stringify({type:"submit",jobId:job.job_id,nonce:"00000000",result:"11".repeat(32)})+"\n");
     assert.deepEqual(await next(),{type:"result",accepted:true});
+    assert.equal(submission.params.nonce,"00000000");
     assert.equal(submission.params.id,"session");assert.equal(submission.params.job_id,job.job_id);
     const closed=once(client,"close");sessions.revoke(deviceId);await closed;
   }finally{
